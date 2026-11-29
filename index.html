@@ -4092,16 +4092,19 @@
 
       const isSnow = (p, snow) => snow > 0 && snow / 0.7 >= p * 0.5;
 
+      // Paliers de couleur francs (comme une image radar) : l'intensité reste lisible
+      // même quand la grille de prévision est interpolée
+      const SNOW_STEPS = [[0.1, [225, 232, 255]], [1, [200, 195, 255]], [3, [175, 150, 245]]];
+      function stepColor(stops, v) {
+        let c = null;
+        for (const [t, col] of stops) { if (v >= t) c = col; else break; }
+        return c;
+      }
+
       function precipColor(p, snow) {
-        if (!Number.isFinite(p) || p < 0.03) return null;
-        // Bords adoucis : l'opacité monte progressivement autour du seuil
-        const a = clamp(0.35 + p / 8, 0.35, 0.85) * clamp((p - 0.03) / 0.2);
-        if (isSnow(p, snow)) {
-          const k = clamp(p / 5);
-          return [lerp(232, 190, k), lerp(236, 170, k), 255, a];
-        }
-        const c = lerpStops(SCALES.precip.stops, p);
-        return [c[0], c[1], c[2], a];
+        if (!Number.isFinite(p) || p < 0.1) return null;
+        const c = stepColor(isSnow(p, snow) ? SNOW_STEPS : SCALES.precip.stops, p);
+        return c ? [c[0], c[1], c[2], 0.82] : null;
       }
 
       function renderLegend() {
@@ -4305,7 +4308,12 @@
         if (layer !== "precip") { radar.layers.forEach((l) => map.removeLayer(l)); return; }
         if (radar.layers.length !== radar.frames.length) {
           radar.layers.forEach((l) => l.remove());
-          radar.layers = radar.frames.map((f) => L.tileLayer(radarUrl(f), { opacity: 0, maxNativeZoom: 7, maxZoom: 19, zIndex: 5 }));
+          radar.layers = radar.frames.map((f) => {
+            const l = L.tileLayer(radarUrl(f), { opacity: 0, maxNativeZoom: 7, maxZoom: 19, zIndex: 5 });
+            l.ready = false;
+            l.on("loading", () => { l.ready = false; }).on("load", () => { l.ready = true; });
+            return l;
+          });
         }
       }
 
@@ -4360,19 +4368,46 @@
         updateMarker();
       }
 
+      // Plage animée : depuis une image radar, on boucle sur les 2 dernières heures
+      // observées (net) ; depuis une prévision, on parcourt les prévisions
+      function playRange() {
+        const f = frames[frameIdx];
+        if (f && f.type === "radar") return [0, nowIdx];
+        const first = frames.findIndex((x) => x.type === "model");
+        return [Math.max(0, first), frames.length - 1];
+      }
+
+      const radarLayerOf = (f) => (f && f.type === "radar" ? radar.layers[f.ri] : null);
+
       function startPlay() {
-        if (frames.length < 2) return;
-        if (frameIdx >= frames.length - 1) showFrame(0);
+        let [from, to] = playRange();
+        if (to - from < 1) [from, to] = [0, frames.length - 1];
+        if (to - from < 1) return;
+        if (frameIdx < from || frameIdx >= to) showFrame(from);
         $("map-play").innerHTML = ICON.pause;
         $("map-play").setAttribute("aria-label", "Pause");
+        // Pour le radar, on précharge toutes les images de la boucle
+        for (let i = from; i <= to; i++) {
+          const l = radarLayerOf(frames[i]);
+          if (l && !map.hasLayer(l)) l.setOpacity(0).addTo(map);
+        }
+        let waited = 0;
         const step = () => {
           const next = frameIdx + 1;
-          if (next >= frames.length) {
-            playTimer = setTimeout(() => { showFrame(0); playTimer = setTimeout(step, 500); }, 1200);
+          if (next > to) {
+            playTimer = setTimeout(() => { showFrame(from); waited = 0; playTimer = setTimeout(step, 600); }, 1500);
             return;
           }
+          // On garde l'image courante tant que la suivante n'est pas chargée (3 s max)
+          const l = radarLayerOf(frames[next]);
+          if (l && !l.ready && waited < 3000) {
+            waited += 100;
+            playTimer = setTimeout(step, 100);
+            return;
+          }
+          waited = 0;
           showFrame(next);
-          playTimer = setTimeout(step, frames[next].type === "radar" ? 380 : 240);
+          playTimer = setTimeout(step, frames[next].type === "radar" ? 500 : 300);
         };
         playTimer = setTimeout(step, 150);
       }
@@ -4409,9 +4444,8 @@
         return { w, h, lngs, lats };
       }
 
-      function renderHeat(colorAt) {
+      function renderHeat(colorAt, step = 6) {
         const ctx = heat.getContext("2d");
-        const step = 6;
         const { w, h, lngs, lats } = lngLatAxes(heat, step);
         off.width = w;
         off.height = h;
@@ -4442,7 +4476,7 @@
           if (layer === "temp") renderHeat((la, lo) => scaleColor("temp", sample(g, g.vals.temperature_2m[ti], la, lo)));
           if (layer === "wind") renderHeat((la, lo) => scaleColor("wind", sample(g, g.vals.wind_speed_10m[ti], la, lo)));
           if (layer === "aq") renderHeat((la, lo) => scaleColor("aq", sample(g, g.vals.european_aqi[ti], la, lo)));
-          if (layer === "precip") renderHeat((la, lo) => precipColor(sample(g, g.vals.precipitation[ti], la, lo), sample(g, g.vals.snowfall[ti], la, lo)));
+          if (layer === "precip") renderHeat((la, lo) => precipColor(sample(g, g.vals.precipitation[ti], la, lo), sample(g, g.vals.snowfall[ti], la, lo)), 3);
         }
         if (layer === "wind") buildField(moved || !particles.length);
       }
