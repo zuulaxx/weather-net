@@ -2791,7 +2791,7 @@
         ["Qualité de l'air", "mod", air
           ? `Estimation du modèle européen CAMS (maille de 11 km en Europe, 45 km ailleurs), valable pour ${fmtTime(air.current.time, tz)}. Les stations officielles (réseau Atmo en France) peuvent donner des valeurs différentes, surtout près des grands axes.`
           : "Indisponible pour le moment."],
-        ["Radar de pluie", "mes", "RainViewer : mosaïque des radars nationaux, une image toutes les 10 min sur les 2 dernières heures. Les 2 heures suivantes prolongent ces pluies selon leur déplacement mesuré (fiable surtout la première heure). Sur la carte, les zones assombries ne sont couvertes par aucun radar."],
+        ["Radar de pluie", "mes", "RainViewer : mosaïque des radars nationaux, une image toutes les 10 min sur les 2 dernières heures. Les 2 heures suivantes prolongent ces pluies selon leur déplacement mesuré. Au-delà, la carte des pluies s'arrête : les prévisions ne sont pas assez précises pour dire où il pleuvra. Sur la carte, les zones assombries ne sont couvertes par aucun radar."],
         ["Cartes de prévision", "mod", "Grille de points Open-Meteo interpolée, plus fine quand on zoome. Les averses très locales peuvent être lissées."],
         ["Soleil, point de rosée et Lune", "cal", "Heures du soleil fournies par le modèle (calcul astronomique), point de rosée par la formule de Magnus (± 0,4 °C), phases de la Lune par l'algorithme de Jean Meeus (à quelques minutes près)."],
       ];
@@ -4774,7 +4774,7 @@
         clearTimeout(fetchTimer);
         fetchTimer = setTimeout(async () => {
           const kind = layer === "aq" ? "aq" : "wx";
-          if (!isOpen || gridCovers(grids[kind])) return;
+          if (!isOpen || layer === "precip" || gridCovers(grids[kind])) return;
           const token = refreshToken;
           status(true);
           const g = await fetchGrid(kind);
@@ -4799,19 +4799,19 @@
         const now = Date.now() / 1000;
         const g = currentGrid();
         const model = g ? g.times.map((t, ti) => ({ t, ti, type: "model" })) : [];
-        if (layer === "precip" && radar.frames.length) {
+        if (layer === "precip") {
+          // Pluie : seulement ce qui est mesuré ou projeté finement (radar + 2 h de projection).
+          // Pas de prévision du modèle, trop imprécise pour dire où il pleuvra.
           const rf = radar.frames.map((f, ri) => ({ t: f.time, ri, type: "radar" }));
-          const lastRadar = rf[rf.length - 1].t;
-          let last = lastRadar;
+          const lastRadar = rf.length ? rf[rf.length - 1].t : 0;
           const nc = [];
-          if (motion) {
+          if (motion && rf.length) {
             // Projection toutes les 10 min jusqu'à 2 h
             const first = Math.ceil(now / 600) * 600;
             for (let k = 0; k < 12; k++) { const t = first + k * 600; nc.push({ t, type: "nowcast", mins: Math.round((t - lastRadar) / 60) }); }
-            last = nc[nc.length - 1].t;
           }
-          frames = rf.concat(nc, model.filter((m) => m.t > last + 1800));
-          nowIdx = rf.length - 1;
+          frames = rf.length ? rf.concat(nc) : [];
+          nowIdx = Math.max(0, rf.length - 1);
         } else {
           frames = model;
           const firstFuture = model.findIndex((m) => m.t > now);
@@ -4837,7 +4837,11 @@
 
       function updateLabel() {
         const f = frames[frameIdx];
-        if (!f) { $("map-time-label").textContent = "Aucune donnée disponible"; $("map-time-source").textContent = ""; return; }
+        if (!f) {
+          $("map-time-label").textContent = layer === "precip" ? "Radar indisponible pour le moment" : "Aucune donnée disponible";
+          $("map-time-source").textContent = "";
+          return;
+        }
         const now = Date.now() / 1000;
         let text;
         if (frameIdx === nowIdx) text = "Maintenant";
@@ -5210,7 +5214,7 @@
         const token = ++refreshToken;
         const kind = layer === "aq" ? "aq" : "wx";
         status(true);
-        await Promise.all([ensureGrid(kind), layer === "precip" ? loadRadar() : null]);
+        await (layer === "precip" ? loadRadar() : ensureGrid(kind));
         status(false);
         if (token !== refreshToken || !isOpen) return;
         syncRadarLayers();
