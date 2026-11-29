@@ -4372,6 +4372,8 @@
       }
 
       const currentGrid = () => grids[layer === "aq" ? "aq" : "wx"];
+      // La pluie n'affiche que le radar observé ; la grille de prévision ne sert qu'en secours
+      const radarOnly = () => layer === "precip" && radar.frames.length > 0;
 
       async function ensureGrid(kind) {
         if (gridCovers(grids[kind])) return;
@@ -4383,7 +4385,7 @@
         clearTimeout(fetchTimer);
         fetchTimer = setTimeout(async () => {
           const kind = layer === "aq" ? "aq" : "wx";
-          if (!isOpen || gridCovers(grids[kind])) return;
+          if (!isOpen || radarOnly() || gridCovers(grids[kind])) return;
           const token = refreshToken;
           status(true);
           const g = await fetchGrid(kind);
@@ -4410,8 +4412,7 @@
         const model = g ? g.times.map((t, ti) => ({ t, ti, type: "model" })) : [];
         if (layer === "precip" && radar.frames.length) {
           const rf = radar.frames.map((f, ri) => ({ t: f.time, ri, type: "radar" }));
-          const lastRadar = rf[rf.length - 1].t;
-          frames = rf.concat(model.filter((m) => m.t > lastRadar + 1800));
+          frames = rf;
           nowIdx = rf.length - 1;
         } else {
           frames = model;
@@ -4800,7 +4801,8 @@
         const token = ++refreshToken;
         const kind = layer === "aq" ? "aq" : "wx";
         status(true);
-        await Promise.all([ensureGrid(kind), layer === "precip" ? loadRadar() : null]);
+        if (layer === "precip") await loadRadar();
+        if (!radarOnly()) await ensureGrid(kind);
         status(false);
         if (token !== refreshToken || !isOpen) return;
         syncRadarLayers();
