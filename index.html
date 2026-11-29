@@ -4036,7 +4036,8 @@
       let mini = null, miniMarker = null, miniRadar = null;
       let map = null, pane = null, heat = null, windCanvas = null, marker = null;
       let place = null, layer = "precip", isOpen = false;
-      let radar = { host: "", frames: [], fetched: 0, layers: [] };
+      let radar = { host: "", frames: [], fetched: 0 };
+      let radarLayer = null;
       let grids = { wx: null, aq: null };
       let frames = [], frameIdx = 0, nowIdx = 0, playTimer = null;
       let origin = null, lastPos = "", refreshToken = 0, fetchTimer = 0, pending = 0;
@@ -4133,8 +4134,7 @@
         if (radar.frames.length && Date.now() - radar.fetched < 5 * 60 * 1000) return;
         const d = await fetchData(radarApi);
         if (!d || !d.radar || !Array.isArray(d.radar.past) || !d.radar.past.length) return;
-        radar.layers.forEach((l) => l.remove());
-        radar = { host: d.host, frames: d.radar.past, fetched: Date.now(), layers: [] };
+        radar = { host: d.host, frames: d.radar.past, fetched: Date.now() };
       }
 
       /* ---------- Radar net à tous les zooms ----------
@@ -4192,19 +4192,30 @@
           img.src = url;
         });
         rvImgs.set(url, p);
-        if (rvImgs.size > 160) rvImgs.delete(rvImgs.keys().next().value);
+        if (rvImgs.size > 60) rvImgs.delete(rvImgs.keys().next().value);
         return p;
       }
       const rvSrc = (path, z, x, y) => `${radar.host}${path}/512/${z}/${x}/${y}/2/0_1.png`;
       const rvScratch = document.createElement("canvas");
       const rvCtx = rvScratch.getContext("2d", { willReadFrequently: true });
 
-      async function drawRadarTile(path, coords, tile) {
+      /* Chaque tuile calculée est gardée sous forme de codes compacts (64 Ko) : palier de
+         couleur sur 4 bits, opacité sur 4 bits. Les 13 images de l'animation tiennent ainsi
+         en mémoire, et une seule série de canvas est affichée : trop de canvas épuisent la
+         mémoire graphique (surtout sur iPhone) et les images suivantes restent vides. */
+      const RV_W = 256;
+      const RV_LUT = new Uint32Array(256);
+      RAIN_BANDS.concat(SNOW_BANDS).forEach(([, c], b) => {
+        for (let a = 1; a < 16; a++) RV_LUT[((b + 1) << 4) | a] = ((Math.round((a / 15) * 255) << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0;
+      });
+
+      // Renvoie les codes de la tuile, null si elle est sèche, undefined si l'image n'a pas pu être chargée
+      async function computeRadarTile(path, coords) {
         const sz = Math.min(coords.z, 7), f = 2 ** (coords.z - sz), n = 2 ** sz;
         const tx = Math.floor(coords.x / f), ty = Math.floor(coords.y / f);
-        if (ty < 0 || ty >= n) return;
+        if (ty < 0 || ty >= n) return null;
         const img = await rvImage(rvSrc(path, sz, ((tx % n) + n) % n, ty));
-        if (!img) return;
+        if (!img) return undefined;
         // Portion de l'image source couverte par cette tuile, avec une marge pour le lissage
         const R = 512 / f, m = 2, S = R + 2 * m;
         const ox = (((coords.x % f) + f) % f) * R, oy = (((coords.y % f) + f) % f) * R;
@@ -4229,7 +4240,7 @@
             any = true;
           }
         }
-        if (!any) return;
+        if (!any) return null;
 
         // 2. Léger lissage (noyau 1-2-1) pour des contours arrondis plutôt qu'en escalier
         const tmp = new Float32Array(S * S), sm = new Float32Array(S * S);
@@ -4243,8 +4254,7 @@
         }
 
         // 3. Rendu : interpolation bilinéaire puis paliers de couleur, bords anticrénelés
-        const W = tile.width, ctx = tile.getContext("2d");
-        const out = ctx.createImageData(W, W), d = out.data, sc = R / W;
+        const W = RV_W, codes = new Uint8Array(W * W), sc = R / W;
         for (let j = 0; j < W; j++) {
           const fy = m + (j + 0.5) * sc - 0.5;
           const fy0 = Math.floor(fy), ky = fy - fy0;
@@ -4259,28 +4269,95 @@
             const a = v - ((isSnow ? 10 : 15) - 1);
             if (a <= 0) continue;
             const bands = isSnow ? SNOW_BANDS : RAIN_BANDS;
-            let c = bands[0][1];
-            for (let b = 1; b < bands.length && v >= bands[b][0]; b++) c = bands[b][1];
-            const k = (j * W + i) * 4;
-            d[k] = c[0]; d[k + 1] = c[1]; d[k + 2] = c[2]; d[k + 3] = a >= 1 ? 255 : a * 255;
+            let b = 0;
+            while (b + 1 < bands.length && v >= bands[b + 1][0]) b++;
+            const al = a >= 1 ? 15 : Math.round(a * 15);
+            if (al) codes[j * W + i] = ((b + 1 + (isSnow ? RAIN_BANDS.length : 0)) << 4) | al;
           }
         }
-        ctx.putImageData(out, 0, 0);
+        return codes;
       }
 
+      const rvTiles = new Map(); // "chemin|z/x/y" -> { p: Promise, done }
+      function radarTile(path, coords) {
+        const key = `${path}|${coords.z}/${coords.x}/${coords.y}`;
+        let e = rvTiles.get(key);
+        if (e) { rvTiles.delete(key); rvTiles.set(key, e); return e; }
+        e = { done: false };
+        e.p = computeRadarTile(path, coords)
+          .catch(() => undefined)
+          .then((codes) => {
+            e.done = true;
+            if (codes === undefined) rvTiles.delete(key); // nouvel essai la prochaine fois
+            return codes || null;
+          });
+        rvTiles.set(key, e);
+        if (rvTiles.size > 900) rvTiles.delete(rvTiles.keys().next().value);
+        return e;
+      }
+
+      function paintRadarTile(tile, codes) {
+        const ctx = tile.getContext("2d");
+        if (!ctx) return;
+        if (!codes) { ctx.clearRect(0, 0, tile.width, tile.height); return; }
+        const img = ctx.createImageData(RV_W, RV_W);
+        const px = new Uint32Array(img.data.buffer);
+        for (let k = 0; k < codes.length; k++) px[k] = RV_LUT[codes[k]];
+        ctx.putImageData(img, 0, 0);
+      }
+
+      // Une seule couche radar : changer d'image redessine ses tuiles à partir des codes en mémoire
       let RadarLayer = null;
-      function makeRadarLayer(path, opacity = 0) {
+      function makeRadarLayer(opacity) {
         if (!RadarLayer) {
           RadarLayer = L.GridLayer.extend({
+            onAdd(m) {
+              L.GridLayer.prototype.onAdd.call(this, m);
+              // Libère tout de suite la mémoire des canvas retirés (Safari la garde sinon)
+              this.on("tileunload", (e) => { e.tile.width = 0; e.tile.height = 0; });
+            },
+            onRemove(m) {
+              L.GridLayer.prototype.onRemove.call(this, m);
+              this.off("tileunload");
+            },
             createTile(coords, done) {
               const tile = document.createElement("canvas");
-              tile.width = tile.height = 256;
-              drawRadarTile(this.options.path, coords, tile).catch(() => {}).then(() => done(null, tile));
+              tile.width = tile.height = RV_W;
+              const path = this.path;
+              if (!path) { setTimeout(() => done(null, tile)); return tile; }
+              radarTile(path, coords).p.then((codes) => {
+                if (this.path === path) paintRadarTile(tile, codes);
+                done(null, tile);
+              });
               return tile;
+            },
+            setPath(path) {
+              if (path === this.path) return this;
+              this.path = path;
+              if (!this._map) return this;
+              for (const key in this._tiles) {
+                const t = this._tiles[key];
+                radarTile(path, t.coords).p.then((codes) => {
+                  if (this.path === path && this._tiles[key] === t) paintRadarTile(t.el, codes);
+                });
+              }
+              return this;
+            },
+            // Calcule une image sans l'afficher ; vrai si toutes ses tuiles visibles sont prêtes
+            prepare(path) {
+              if (!this._map) return true;
+              let ready = true;
+              for (const key in this._tiles) {
+                const t = this._tiles[key];
+                if (t.current && !radarTile(path, t.coords).done) ready = false;
+              }
+              return ready;
             },
           });
         }
-        return new RadarLayer({ path, opacity, zIndex: 5, maxZoom: 19 });
+        const l = new RadarLayer({ opacity, zIndex: 5, maxZoom: 19 });
+        l.path = null;
+        return l;
       }
 
       // Intensité mesurée au point touché (image source brute, sans lissage)
@@ -4372,8 +4449,6 @@
       }
 
       const currentGrid = () => grids[layer === "aq" ? "aq" : "wx"];
-      // La pluie n'affiche que le radar observé ; la grille de prévision ne sert qu'en secours
-      const radarOnly = () => layer === "precip" && radar.frames.length > 0;
 
       async function ensureGrid(kind) {
         if (gridCovers(grids[kind])) return;
@@ -4385,7 +4460,7 @@
         clearTimeout(fetchTimer);
         fetchTimer = setTimeout(async () => {
           const kind = layer === "aq" ? "aq" : "wx";
-          if (!isOpen || radarOnly() || gridCovers(grids[kind])) return;
+          if (!isOpen || gridCovers(grids[kind])) return;
           const token = refreshToken;
           status(true);
           const g = await fetchGrid(kind);
@@ -4412,7 +4487,8 @@
         const model = g ? g.times.map((t, ti) => ({ t, ti, type: "model" })) : [];
         if (layer === "precip" && radar.frames.length) {
           const rf = radar.frames.map((f, ri) => ({ t: f.time, ri, type: "radar" }));
-          frames = rf;
+          const lastRadar = rf[rf.length - 1].t;
+          frames = rf.concat(model.filter((m) => m.t > lastRadar + 1800));
           nowIdx = rf.length - 1;
         } else {
           frames = model;
@@ -4480,26 +4556,19 @@
       }
 
       function syncRadarLayers() {
-        if (layer !== "precip") { radar.layers.forEach((l) => map.removeLayer(l)); return; }
-        if (radar.layers.length !== radar.frames.length) {
-          radar.layers.forEach((l) => l.remove());
-          radar.layers = radar.frames.map((f) => {
-            const l = makeRadarLayer(f.path);
-            l.ready = false;
-            l.on("loading", () => { l.ready = false; }).on("load", () => { l.ready = true; });
-            return l;
-          });
-        }
+        if (layer !== "precip" && map.hasLayer(radarLayer)) map.removeLayer(radarLayer);
       }
 
       function syncRadarOpacity() {
         const f = frames[frameIdx];
         const radarShown = layer === "precip" && f && f.type === "radar";
         if (radarShown) {
-          // On ne charge que l'image affichée et la suivante, pour ménager le serveur radar
-          [f.ri, f.ri + 1].forEach((k) => { const l = radar.layers[k]; if (l && !map.hasLayer(l)) l.setOpacity(0).addTo(map); });
-        }
-        radar.layers.forEach((l, k) => l.setOpacity(radarShown && f.ri === k ? 0.85 : 0));
+          radarLayer.setPath(radar.frames[f.ri].path);
+          if (!map.hasLayer(radarLayer)) radarLayer.addTo(map);
+          // On prépare aussi l'image suivante, pour ménager le serveur radar sans faire attendre
+          const nf = radar.frames[f.ri + 1];
+          if (nf) radarLayer.prepare(nf.path);
+        } else if (map.hasLayer(radarLayer)) map.removeLayer(radarLayer);
         if (coverage) {
           if (radarShown && !map.hasLayer(coverage)) coverage.addTo(map);
           if (!radarShown && map.hasLayer(coverage)) map.removeLayer(coverage);
@@ -4552,7 +4621,8 @@
         return [Math.max(0, first), frames.length - 1];
       }
 
-      const radarLayerOf = (f) => (f && f.type === "radar" ? radar.layers[f.ri] : null);
+      // Vrai si l'image est prête à s'afficher (et lance son calcul sinon)
+      const framePrepared = (f) => !f || f.type !== "radar" || !radar.frames[f.ri] || radarLayer.prepare(radar.frames[f.ri].path);
 
       function startPlay() {
         let [from, to] = playRange();
@@ -4561,11 +4631,6 @@
         if (frameIdx < from || frameIdx >= to) showFrame(from);
         $("map-play").innerHTML = ICON.pause;
         $("map-play").setAttribute("aria-label", "Pause");
-        // Pour le radar, on précharge toutes les images de la boucle
-        for (let i = from; i <= to; i++) {
-          const l = radarLayerOf(frames[i]);
-          if (l && !map.hasLayer(l)) l.setOpacity(0).addTo(map);
-        }
         let waited = 0;
         const step = () => {
           const next = frameIdx + 1;
@@ -4573,9 +4638,11 @@
             playTimer = setTimeout(() => { showFrame(from); waited = 0; playTimer = setTimeout(step, 600); }, 1500);
             return;
           }
-          // On garde l'image courante tant que la suivante n'est pas chargée (3 s max)
-          const l = radarLayerOf(frames[next]);
-          if (l && !l.ready && waited < 3000) {
+          // On garde l'image courante tant que la suivante n'est pas prête (3 s max),
+          // et on prépare déjà celle d'après
+          const ready = framePrepared(frames[next]);
+          if (next + 1 <= to) framePrepared(frames[next + 1]);
+          if (!ready && waited < 3000) {
             waited += 100;
             playTimer = setTimeout(step, 100);
             return;
@@ -4785,6 +4852,7 @@
         L.tileLayer(LABELS, { maxNativeZoom: 16, maxZoom: 19, pane: "labels" }).addTo(map);
 
         marker = L.marker([place.lat, place.lon], { icon: pinIcon(""), interactive: false, zIndexOffset: 1000 }).addTo(map);
+        radarLayer = makeRadarLayer(0.85);
         coverage = makeCoverageLayer();
 
         map.on("zoomstart", () => { pane.style.opacity = "0"; });
@@ -4801,8 +4869,7 @@
         const token = ++refreshToken;
         const kind = layer === "aq" ? "aq" : "wx";
         status(true);
-        if (layer === "precip") await loadRadar();
-        if (!radarOnly()) await ensureGrid(kind);
+        await Promise.all([ensureGrid(kind), layer === "precip" ? loadRadar() : null]);
         status(false);
         if (token !== refreshToken || !isOpen) return;
         syncRadarLayers();
@@ -4864,9 +4931,8 @@
         await loadRadar();
         const last = radar.frames[radar.frames.length - 1];
         if (!last) return;
-        if (miniRadar && miniRadar.options.path === last.path) return;
-        if (miniRadar) miniRadar.remove();
-        miniRadar = makeRadarLayer(last.path, 0.85).addTo(mini);
+        if (!miniRadar) miniRadar = makeRadarLayer(0.85).setPath(last.path).addTo(mini);
+        else miniRadar.setPath(last.path);
       }
 
       function setPlace(p) {
