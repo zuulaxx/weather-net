@@ -4025,7 +4025,7 @@
       const SCALES = {
         temp: { title: "Température (°C)", alpha: 0.55, stops: [[-20, [150, 80, 220]], [-10, [90, 90, 240]], [0, [70, 160, 250]], [8, [60, 210, 200]], [15, [120, 220, 90]], [22, [245, 215, 70]], [30, [245, 140, 50]], [40, [215, 45, 60]]], ticks: [-20, 0, 20, 40] },
         wind: { title: "Vent (km/h)", alpha: 0.5, stops: [[0, [40, 70, 150]], [15, [40, 140, 190]], [30, [70, 190, 140]], [50, [230, 210, 80]], [70, [240, 120, 60]], [100, [200, 50, 120]]], ticks: [0, 25, 50, 75, 100] },
-        precip: { title: "Précipitations (mm/h)", stops: [[0.1, [130, 200, 255]], [0.5, [70, 150, 255]], [2, [40, 90, 235]], [5, [250, 215, 60]], [10, [250, 140, 40]], [20, [225, 45, 60]]], ticks: ["0,1", "0,5", "2", "5", "10", "20+"] },
+        precip: { title: "Précipitations (mm/h)", stops: [[0.2, [130, 200, 255]], [1, [70, 150, 255]], [2.5, [40, 90, 235]], [5, [250, 215, 60]], [10, [250, 140, 40]], [20, [225, 45, 60]], [50, [205, 70, 210]]], ticks: ["0,2", "1", "2,5", "5", "10", "20", "50+"] },
         aq: { title: "Qualité de l'air (indice européen)", alpha: 0.55, stops: [[0, [80, 240, 230]], [20, [80, 204, 170]], [40, [240, 230, 65]], [60, [255, 80, 80]], [80, [150, 0, 50]], [100, [125, 33, 129]]], ticks: [0, 20, 40, 60, 80, 100] },
       };
 
@@ -4048,7 +4048,6 @@
         iconSize: [0, 0],
       });
 
-      const radarUrl = (f) => `${radar.host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`;
 
       let notifyTimer = 0;
       function status(on) {
@@ -4109,6 +4108,15 @@
 
       function renderLegend() {
         const s = SCALES[layer];
+        if (layer === "precip") {
+          const n = s.stops.length;
+          const bands = s.stops.map(([, c], i) => `rgb(${c.join(",")}) ${((i * 100) / n).toFixed(2)}% ${(((i + 1) * 100) / n).toFixed(2)}%`).join(",");
+          $("map-legend").innerHTML = `<div class="lg-title">${s.title}</div>
+            <div class="lg-bar" style="background:linear-gradient(90deg,${bands})"></div>
+            <div class="lg-ticks" style="display:grid;grid-template-columns:repeat(${n},1fr)">${s.ticks.map((t) => `<span>${t}</span>`).join("")}</div>
+            <div class="lg-src" id="lg-src"></div>`;
+          return;
+        }
         const min = s.stops[0][0], max = s.stops[s.stops.length - 1][0];
         const grad = s.stops.map(([v, c], i) => {
           const pos = layer === "precip" ? i / (s.stops.length - 1) : (v - min) / (max - min);
@@ -4127,6 +4135,172 @@
         if (!d || !d.radar || !Array.isArray(d.radar.past) || !d.radar.past.length) return;
         radar.layers.forEach((l) => l.remove());
         radar = { host: d.host, frames: d.radar.past, fetched: Date.now(), layers: [] };
+      }
+
+      /* ---------- Radar net à tous les zooms ----------
+         RainViewer ne fournit ses images que jusqu'au zoom 7 : agrandies telles quelles,
+         elles deviennent de grosses taches floues dès qu'on zoome. On décode donc
+         l'intensité réelle de chaque pixel (palette « Universal Blue », en dBZ), on la
+         lisse légèrement, puis on redessine chaque tuile avec des paliers de couleur nets. */
+      const RV_RAIN = "88ddee6cd1eb51c5e836bae51baee200a3e0009ad50091ca0088bf007fb40077aa0070a300699c006295005b8e005588005180004e78004a70004768ffee00ffe000ffd200ffc500ffb700ffaa00ff9f00ff9500ff8b00ff8100ff4400f23600e62800d91b00cd0d00c10000a800008f00007600005d0000ffaaffff9fffff95ffff8bffff81ffff77ffff6cffff62ffff58ffff4effffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"; // pluie, 15 à 74 dBZ
+      const RV_SNOW = "bfffffb8f8ffb2f2ffabebffa5e5ff9fdfff98d8ff92d2ff8bcbff85c5ff7fbfff78b8ff72b2ff6babff65a5ff5f9fff5b9bff5898ff5595ff5292ff4f8fff4b8bff4888ff4585ff4282ff3f7fff3b7bff3878ff3575ff3272ff2f6fff2b6bff2868ff2565ff2262ff1f5fff1b5bff1858ff1555ff1252ff0f4fff0c4bff0948ff0645ff0242ff003fff003bff0038ff0035ff0032ff002fff002bff0028ff0025ff0022ff001fff001bff0018ff0015ff0012ff000fff000cff0009ff0006ff0002ff"; // neige, 10 à 74 dBZ
+      const RV_NONE = 12; // valeur « rien » : le contour passe entre le pixel sec et le pixel mouillé
+      const rvCodes = new Map(); // couleur RGB -> dBZ + 32 (+128 pour la neige)
+      const rvPal = [];
+      [[RV_RAIN, 15, 0], [RV_SNOW, 10, 128]].forEach(([str, from, snowBit]) => {
+        for (let i = 0; i < str.length / 6; i++) {
+          const c = parseInt(str.slice(i * 6, i * 6 + 6), 16);
+          const code = (from + i + 32) | snowBit;
+          if (!rvCodes.has(c)) rvCodes.set(c, code);
+          rvPal.push([c >> 16, (c >> 8) & 255, c & 255, code]);
+        }
+      });
+
+      function rvCode(r, g, b) {
+        const c = (r << 16) | (g << 8) | b;
+        let code = rvCodes.get(c);
+        if (code === undefined) {
+          // Couleur hors palette (échos parasites…) : la plus proche si elle est vraiment voisine, sinon rien
+          code = 0;
+          let gap = 900;
+          for (const [pr, pg, pb, pc] of rvPal) {
+            const d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
+            if (d < gap) { gap = d; code = pc; }
+          }
+          rvCodes.set(c, code);
+        }
+        return code;
+      }
+
+      // Relation de Marshall-Palmer entre réflectivité (dBZ) et intensité de pluie (mm/h)
+      const dbzToMm = (dbz) => (10 ** (dbz / 10) / 200) ** (1 / 1.6);
+      const mmToDbz = (mm) => 10 * Math.log10(200 * mm ** 1.6);
+      const RAIN_BANDS = SCALES.precip.stops.map(([mm, c]) => [mmToDbz(mm), c]);
+      const SNOW_BANDS = [[10, SNOW_STEPS[0][1]], [20, SNOW_STEPS[1][1]], [30, SNOW_STEPS[2][1]]];
+      const rainLabel = (mm) => (mm < 1 ? "faible" : mm < 4 ? "modérée" : mm < 10 ? "forte" : "très forte");
+
+      // Images source (zoom 7 max, 512 px) gardées en mémoire, partagées par les tuiles
+      const rvImgs = new Map();
+      function rvImage(url) {
+        let p = rvImgs.get(url);
+        if (p) { rvImgs.delete(url); rvImgs.set(url, p); return p; }
+        p = new Promise((res) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => res(img);
+          img.onerror = () => { rvImgs.delete(url); res(null); };
+          img.src = url;
+        });
+        rvImgs.set(url, p);
+        if (rvImgs.size > 160) rvImgs.delete(rvImgs.keys().next().value);
+        return p;
+      }
+      const rvSrc = (path, z, x, y) => `${radar.host}${path}/512/${z}/${x}/${y}/2/0_1.png`;
+      const rvScratch = document.createElement("canvas");
+      const rvCtx = rvScratch.getContext("2d", { willReadFrequently: true });
+
+      async function drawRadarTile(path, coords, tile) {
+        const sz = Math.min(coords.z, 7), f = 2 ** (coords.z - sz), n = 2 ** sz;
+        const tx = Math.floor(coords.x / f), ty = Math.floor(coords.y / f);
+        if (ty < 0 || ty >= n) return;
+        const img = await rvImage(rvSrc(path, sz, ((tx % n) + n) % n, ty));
+        if (!img) return;
+        // Portion de l'image source couverte par cette tuile, avec une marge pour le lissage
+        const R = 512 / f, m = 2, S = R + 2 * m;
+        const ox = (((coords.x % f) + f) % f) * R, oy = (((coords.y % f) + f) % f) * R;
+        if (rvScratch.width !== S) { rvScratch.width = S; rvScratch.height = S; } else rvCtx.clearRect(0, 0, S, S);
+        rvCtx.drawImage(img, m - ox, m - oy);
+        const px = rvCtx.getImageData(0, 0, S, S).data;
+        const x0 = Math.max(0, m - ox), x1 = Math.min(S - 1, m - ox + 511);
+        const y0 = Math.max(0, m - oy), y1 = Math.min(S - 1, m - oy + 511);
+        const cx = (x) => (x < x0 ? x0 : x > x1 ? x1 : x);
+        const cy = (y) => (y < y0 ? y0 : y > y1 ? y1 : y);
+
+        // 1. Intensité (dBZ) et type (pluie / neige) de chaque pixel source
+        const val = new Float32Array(S * S), snow = new Uint8Array(S * S);
+        let any = false;
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) {
+            const k = y * S + x, p = k * 4;
+            const code = px[p + 3] < 250 ? 0 : rvCode(px[p], px[p + 1], px[p + 2]);
+            if (!code) { val[k] = RV_NONE; continue; }
+            val[k] = (code & 127) - 32;
+            snow[k] = code >> 7;
+            any = true;
+          }
+        }
+        if (!any) return;
+
+        // 2. Léger lissage (noyau 1-2-1) pour des contours arrondis plutôt qu'en escalier
+        const tmp = new Float32Array(S * S), sm = new Float32Array(S * S);
+        for (let y = y0; y <= y1; y++) {
+          const row = y * S;
+          for (let x = x0; x <= x1; x++) tmp[row + x] = (val[row + cx(x - 1)] + 2 * val[row + x] + val[row + cx(x + 1)]) / 4;
+        }
+        for (let y = y0; y <= y1; y++) {
+          const up = cy(y - 1) * S, row = y * S, dn = cy(y + 1) * S;
+          for (let x = x0; x <= x1; x++) sm[row + x] = (tmp[up + x] + 2 * tmp[row + x] + tmp[dn + x]) / 4;
+        }
+
+        // 3. Rendu : interpolation bilinéaire puis paliers de couleur, bords anticrénelés
+        const W = tile.width, ctx = tile.getContext("2d");
+        const out = ctx.createImageData(W, W), d = out.data, sc = R / W;
+        for (let j = 0; j < W; j++) {
+          const fy = m + (j + 0.5) * sc - 0.5;
+          const fy0 = Math.floor(fy), ky = fy - fy0;
+          const r0 = cy(fy0) * S, r1 = cy(fy0 + 1) * S, rn = cy(Math.round(fy)) * S;
+          for (let i = 0; i < W; i++) {
+            const fx = m + (i + 0.5) * sc - 0.5;
+            const fx0 = Math.floor(fx), kx = fx - fx0;
+            const c0 = cx(fx0), c1 = cx(fx0 + 1);
+            const v = (sm[r0 + c0] * (1 - kx) + sm[r0 + c1] * kx) * (1 - ky) + (sm[r1 + c0] * (1 - kx) + sm[r1 + c1] * kx) * ky;
+            if (v < 9) continue;
+            const isSnow = snow[rn + cx(Math.round(fx))] === 1;
+            const a = v - ((isSnow ? 10 : 15) - 1);
+            if (a <= 0) continue;
+            const bands = isSnow ? SNOW_BANDS : RAIN_BANDS;
+            let c = bands[0][1];
+            for (let b = 1; b < bands.length && v >= bands[b][0]; b++) c = bands[b][1];
+            const k = (j * W + i) * 4;
+            d[k] = c[0]; d[k + 1] = c[1]; d[k + 2] = c[2]; d[k + 3] = a >= 1 ? 255 : a * 255;
+          }
+        }
+        ctx.putImageData(out, 0, 0);
+      }
+
+      let RadarLayer = null;
+      function makeRadarLayer(path, opacity = 0) {
+        if (!RadarLayer) {
+          RadarLayer = L.GridLayer.extend({
+            createTile(coords, done) {
+              const tile = document.createElement("canvas");
+              tile.width = tile.height = 256;
+              drawRadarTile(this.options.path, coords, tile).catch(() => {}).then(() => done(null, tile));
+              return tile;
+            },
+          });
+        }
+        return new RadarLayer({ path, opacity, zIndex: 5, maxZoom: 19 });
+      }
+
+      // Intensité mesurée au point touché (image source brute, sans lissage)
+      async function radarAt(path, latlng) {
+        const p = map.project(latlng, 8).floor(), n = 128;
+        const tx = Math.floor(p.x / 512), ty = Math.floor(p.y / 512);
+        if (ty < 0 || ty >= n) return null;
+        const img = await rvImage(rvSrc(path, 7, ((tx % n) + n) % n, ty));
+        if (!img) return null;
+        const S = 5;
+        rvScratch.width = S; rvScratch.height = S;
+        rvCtx.drawImage(img, -(p.x - tx * 512) + 2, -(p.y - ty * 512) + 2);
+        const px = rvCtx.getImageData(0, 0, S, S).data;
+        // On garde le maximum sur ~2 km autour du point, pour ne pas rater une averse en bordure
+        let best = null;
+        for (let k = 0; k < S * S; k++) {
+          const code = px[k * 4 + 3] < 250 ? 0 : rvCode(px[k * 4], px[k * 4 + 1], px[k * 4 + 2]);
+          if (code && (!best || (code & 127) > best.code)) best = { code: code & 127, snow: code >> 7 === 1 };
+        }
+        return best ? { dbz: best.code - 32, snow: best.snow } : { dbz: null };
       }
 
       function viewBounds(pad) {
@@ -4309,7 +4483,7 @@
         if (radar.layers.length !== radar.frames.length) {
           radar.layers.forEach((l) => l.remove());
           radar.layers = radar.frames.map((f) => {
-            const l = L.tileLayer(radarUrl(f), { opacity: 0, maxNativeZoom: 7, maxZoom: 19, zIndex: 5 });
+            const l = makeRadarLayer(f.path);
             l.ready = false;
             l.on("loading", () => { l.ready = false; }).on("load", () => { l.ready = true; });
             return l;
@@ -4324,7 +4498,7 @@
           // On ne charge que l'image affichée et la suivante, pour ménager le serveur radar
           [f.ri, f.ri + 1].forEach((k) => { const l = radar.layers[k]; if (l && !map.hasLayer(l)) l.setOpacity(0).addTo(map); });
         }
-        radar.layers.forEach((l, k) => l.setOpacity(radarShown && f.ri === k ? 0.8 : 0));
+        radar.layers.forEach((l, k) => l.setOpacity(radarShown && f.ri === k ? 0.85 : 0));
         if (coverage) {
           if (radarShown && !map.hasLayer(coverage)) coverage.addTo(map);
           if (!radarShown && map.hasLayer(coverage)) map.removeLayer(coverage);
@@ -4550,8 +4724,23 @@
       }
 
       // Valeur au point touché
-      function onClick(e) {
+      function popup(latlng, html) {
+        L.popup({ closeButton: false, autoPan: false })
+          .setLatLng(latlng)
+          .setContent(`${html}<br><span style="opacity:.6">${$("map-time-label").textContent}</span>`)
+          .openOn(map);
+      }
+
+      async function onClick(e) {
         const f = frames[frameIdx];
+        if (layer === "precip" && f && f.type === "radar") {
+          const r = await radarAt(radar.frames[f.ri].path, e.latlng);
+          if (!r || frames[frameIdx] !== f) return;
+          if (r.dbz === null) popup(e.latlng, "Pas de précipitations détectées");
+          else if (r.snow) popup(e.latlng, `Neige <b>${r.dbz < 20 ? "faible" : r.dbz < 30 ? "modérée" : "forte"}</b>`);
+          else { const mm = dbzToMm(r.dbz); popup(e.latlng, `Pluie ${rainLabel(mm)} : <b>≈${NNBSP}${num(mm, mm < 10 ? 1 : 0)}${NNBSP}mm/h</b>`); }
+          return;
+        }
         const g = currentGrid();
         if (!f || f.type !== "model" || !g) return;
         const { lat, lng } = e.latlng;
@@ -4567,12 +4756,7 @@
           if (Number.isFinite(p)) html = p < 0.05 ? "Pas de précipitations" : `${isSnow(p, sn) ? "Neige" : "Pluie"} : <b>${num(p, 1)}${NNBSP}mm/h</b>`;
         }
         if (layer === "aq") { const v = at("european_aqi"); if (Number.isFinite(v)) html = `Indice : <b>${Math.round(v)}</b> (${aqLevel(v).toLowerCase()})`; }
-        if (html) {
-          L.popup({ closeButton: false, autoPan: false })
-            .setLatLng(e.latlng)
-            .setContent(`${html}<br><span style="opacity:.6">${$("map-time-label").textContent}</span>`)
-            .openOn(map);
-        }
+        if (html) popup(e.latlng, html);
       }
 
       /* ---------- Carte plein écran ---------- */
@@ -4678,8 +4862,9 @@
         await loadRadar();
         const last = radar.frames[radar.frames.length - 1];
         if (!last) return;
-        if (miniRadar) miniRadar.setUrl(radarUrl(last));
-        else miniRadar = L.tileLayer(radarUrl(last), { opacity: 0.85, maxNativeZoom: 7, maxZoom: 19, zIndex: 5 }).addTo(mini);
+        if (miniRadar && miniRadar.options.path === last.path) return;
+        if (miniRadar) miniRadar.remove();
+        miniRadar = makeRadarLayer(last.path, 0.85).addTo(mini);
       }
 
       function setPlace(p) {
