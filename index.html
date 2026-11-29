@@ -2791,7 +2791,7 @@
         ["Qualité de l'air", "mod", air
           ? `Estimation du modèle européen CAMS (maille de 11 km en Europe, 45 km ailleurs), valable pour ${fmtTime(air.current.time, tz)}. Les stations officielles (réseau Atmo en France) peuvent donner des valeurs différentes, surtout près des grands axes.`
           : "Indisponible pour le moment."],
-        ["Radar de pluie", "mes", "RainViewer : mosaïque des radars nationaux, une image toutes les 10 min sur les 2 dernières heures. Sur la carte, les zones assombries ne sont couvertes par aucun radar."],
+        ["Radar de pluie", "mes", "RainViewer : mosaïque des radars nationaux, une image toutes les 10 min sur les 2 dernières heures. Les 2 heures suivantes prolongent ces pluies selon leur déplacement mesuré (fiable surtout la première heure). Sur la carte, les zones assombries ne sont couvertes par aucun radar."],
         ["Cartes de prévision", "mod", "Grille de points Open-Meteo interpolée, plus fine quand on zoome. Les averses très locales peuvent être lissées."],
         ["Soleil, point de rosée et Lune", "cal", "Heures du soleil fournies par le modèle (calcul astronomique), point de rosée par la formule de Magnus (± 0,4 °C), phases de la Lune par l'algorithme de Jean Meeus (à quelques minutes près)."],
       ];
@@ -4303,17 +4303,21 @@
             const c0 = cx(fx0), c1 = cx(fx0 + 1);
             const v = (sm[r0 + c0] * (1 - kx) + sm[r0 + c1] * kx) * (1 - ky) + (sm[r1 + c0] * (1 - kx) + sm[r1 + c1] * kx) * ky;
             if (v < 9) continue;
-            const isSnow = snow[rn + cx(Math.round(fx))] === 1;
-            const a = v - ((isSnow ? 10 : 15) - 1);
-            if (a <= 0) continue;
-            const bands = isSnow ? SNOW_BANDS : RAIN_BANDS;
-            let b = 0;
-            while (b + 1 < bands.length && v >= bands[b + 1][0]) b++;
-            const al = a >= 1 ? 15 : Math.round(a * 15);
-            if (al) codes[j * W + i] = ((b + 1 + (isSnow ? RAIN_BANDS.length : 0)) << 4) | al;
+            codes[j * W + i] = pixelCode(v, snow[rn + cx(Math.round(fx))] === 1);
           }
         }
         return codes;
+      }
+
+      // Code d'un pixel (palier de couleur + opacité) à partir de l'intensité interpolée
+      function pixelCode(v, isSnow) {
+        const a = v - ((isSnow ? 10 : 15) - 1);
+        if (a <= 0) return 0;
+        const bands = isSnow ? SNOW_BANDS : RAIN_BANDS;
+        let b = 0;
+        while (b + 1 < bands.length && v >= bands[b + 1][0]) b++;
+        const al = a >= 1 ? 15 : Math.round(a * 15);
+        return al ? ((b + 1 + (isSnow ? RAIN_BANDS.length : 0)) << 4) | al : 0;
       }
 
       const rvTiles = new Map(); // "chemin|z/x/y" -> { p: Promise, done }
@@ -4322,7 +4326,7 @@
         let e = rvTiles.get(key);
         if (e) { rvTiles.delete(key); rvTiles.set(key, e); return e; }
         e = { done: false };
-        e.p = computeRadarTile(path, coords)
+        e.p = (path.startsWith("nc|") ? computeNowcastTile(Number(path.split("|")[2]), coords) : computeRadarTile(path, coords))
           .catch(() => undefined)
           .then((codes) => {
             e.done = true;
@@ -4342,6 +4346,278 @@
         const px = new Uint32Array(img.data.buffer);
         for (let k = 0; k < codes.length; k++) px[k] = RV_LUT[codes[k]];
         ctx.putImageData(img, 0, 0);
+      }
+
+      /* ---------- Projection du radar sur les 2 prochaines heures ----------
+         Pas de prévision radar gratuite : on mesure le déplacement des pluies entre les
+         dernières images (corrélation par blocs), puis on prolonge ce mouvement à partir
+         de la dernière image. Le futur garde ainsi la finesse du radar. */
+      const mod = (a, n) => ((a % n) + n) % n;
+      const NC_NONE = (RV_NONE + 32) * 2; // intensités stockées en demi-dBZ décalés (octets)
+
+      // Image source entière décodée (octets : (dBZ + 32) × 2), lissée si demandé
+      async function decodeTile(path, z, x, y, smooth) {
+        const img = await rvImage(rvSrc(path, z, x, y));
+        if (!img) return undefined;
+        const S = 512;
+        if (rvScratch.width !== S) { rvScratch.width = S; rvScratch.height = S; } else rvCtx.clearRect(0, 0, S, S);
+        rvCtx.drawImage(img, 0, 0);
+        const px = rvCtx.getImageData(0, 0, S, S).data;
+        const val = new Float32Array(S * S), snow = new Uint8Array(S * S);
+        let any = false;
+        for (let k = 0; k < S * S; k++) {
+          const p = k * 4;
+          const code = px[p + 3] < 250 ? 0 : rvCode(px[p], px[p + 1], px[p + 2]);
+          if (!code) { val[k] = RV_NONE; continue; }
+          val[k] = (code & 127) - 32;
+          snow[k] = code >> 7;
+          any = true;
+        }
+        if (!any) return null;
+        let src = val;
+        if (smooth) {
+          const tmp = new Float32Array(S * S);
+          src = new Float32Array(S * S);
+          for (let y = 0; y < S; y++) {
+            const row = y * S;
+            for (let x = 0; x < S; x++) tmp[row + x] = (val[row + Math.max(0, x - 1)] + 2 * val[row + x] + val[row + Math.min(S - 1, x + 1)]) / 4;
+          }
+          for (let y = 0; y < S; y++) {
+            const up = Math.max(0, y - 1) * S, row = y * S, dn = Math.min(S - 1, y + 1) * S;
+            for (let x = 0; x < S; x++) src[row + x] = (tmp[up + x] + 2 * tmp[row + x] + tmp[dn + x]) / 4;
+          }
+        }
+        const q = new Uint8Array(S * S);
+        for (let k = 0; k < S * S; k++) q[k] = Math.max(0, Math.min(255, Math.round((src[k] + 32) * 2)));
+        return { val: q, snow };
+      }
+
+      // Dernière image décodée, gardée en mémoire : toutes les images projetées en dépendent
+      const ncFields = new Map();
+      function nowcastField(path, z, x, y) {
+        const key = `${path}|${z}/${x}/${y}`;
+        let p = ncFields.get(key);
+        if (p) { ncFields.delete(key); ncFields.set(key, p); return p; }
+        p = decodeTile(path, z, x, y, true).catch(() => undefined).then((d) => { if (d === undefined) ncFields.delete(key); return d; });
+        ncFields.set(key, p);
+        if (ncFields.size > 30) ncFields.delete(ncFields.keys().next().value);
+        return p;
+      }
+
+      let motion = null, motionVer = 0, motionToken = 0;
+
+      // Déplacement d'un bloc entre deux mosaïques (P plus ancienne, Q plus récente), en pixels
+      function blockMatch(Q, P, Wm, Hm, B, r) {
+        const cols = Math.floor(Wm / B), rows = Math.floor(Hm / B);
+        const out = [];
+        for (let by = 0; by < rows; by++) {
+          for (let bx = 0; bx < cols; bx++) {
+            const x0 = bx * B, y0 = by * B;
+            let rain = 0;
+            for (let y = y0; y < y0 + B; y++) for (let x = x0; x < x0 + B; x++) if (Q[y * Wm + x] > 0) rain++;
+            if (rain < B * B * 0.12) { out.push(null); continue; }
+            const sad = new Float32Array((2 * r + 1) ** 2);
+            let best = Infinity, bdx = 0, bdy = 0;
+            for (let dy = -r; dy <= r; dy++) {
+              for (let dx = -r; dx <= r; dx++) {
+                let s = 0;
+                for (let y = y0; y < y0 + B; y++) {
+                  const py = y - dy;
+                  if (py < 0 || py >= Hm) { for (let x = x0; x < x0 + B; x++) s += Q[y * Wm + x]; continue; }
+                  for (let x = x0; x < x0 + B; x++) {
+                    const pxx = x - dx;
+                    s += Math.abs(Q[y * Wm + x] - (pxx < 0 || pxx >= Wm ? 0 : P[py * Wm + pxx]));
+                  }
+                }
+                sad[(dy + r) * (2 * r + 1) + dx + r] = s;
+                if (s < best) { best = s; bdx = dx; bdy = dy; }
+              }
+            }
+            // Précision sous le pixel : parabole autour du minimum
+            const at = (dx, dy) => sad[(dy + r) * (2 * r + 1) + dx + r];
+            const sub = (a, b0, c) => { const d = a - 2 * b0 + c; return d > 0 ? clamp((a - c) / (2 * d), -0.5, 0.5) : 0; };
+            const fx = Math.abs(bdx) < r ? sub(at(bdx - 1, bdy), best, at(bdx + 1, bdy)) : 0;
+            const fy = Math.abs(bdy) < r ? sub(at(bdx, bdy - 1), best, at(bdx, bdy + 1)) : 0;
+            // Bloc fiable seulement si le meilleur décalage explique nettement mieux que l'immobilité
+            const still = at(0, 0);
+            out.push(best < still * 0.97 || (bdx === 0 && bdy === 0) ? { u: bdx + fx, v: bdy + fy, w: rain } : null);
+          }
+        }
+        return { cols, rows, out };
+      }
+
+      async function computeMotion() {
+        const fr = radar.frames;
+        if (fr.length < 7) return null;
+        const b = map.getBounds().pad(0.5);
+        let zm = clamp(Math.round(map.getZoom()) - 1, 2, 5), t, n;
+        for (;;) {
+          n = 2 ** zm;
+          const nw = map.project(b.getNorthWest(), zm + 1).divideBy(512), se = map.project(b.getSouthEast(), zm + 1).divideBy(512);
+          t = { x0: Math.floor(nw.x), x1: Math.floor(se.x), y0: clamp(Math.floor(nw.y), 0, n - 1), y1: clamp(Math.floor(se.y), 0, n - 1) };
+          if ((t.x1 - t.x0 <= 2 && t.y1 - t.y0 <= 2) || zm <= 2) break;
+          zm--;
+        }
+        t.x1 = Math.min(t.x1, t.x0 + 2); t.y1 = Math.min(t.y1, t.y0 + 2);
+        const D = 4, T = 512 / D, nx = t.x1 - t.x0 + 1, ny = t.y1 - t.y0 + 1, Wm = nx * T, Hm = ny * T;
+        // Mosaïques réduites (1 px = 4 px source) : maintenant, il y a 30 min, il y a 60 min
+        const picks = [fr.length - 1, fr.length - 4, fr.length - 7];
+        const mosaics = [];
+        for (const fi of picks) {
+          const m = new Float32Array(Wm * Hm);
+          const jobs = [];
+          for (let ty = t.y0; ty <= t.y1; ty++) for (let tx = t.x0; tx <= t.x1; tx++) jobs.push(decodeTile(fr[fi].path, zm, mod(tx, n), ty, false).then((d) => ({ d, tx, ty })));
+          for (const { d, tx, ty } of await Promise.all(jobs)) {
+            if (d === undefined) return null;
+            if (!d) continue;
+            const ox = (tx - t.x0) * T, oy = (ty - t.y0) * T;
+            for (let yy = 0; yy < T; yy++) {
+              for (let xx = 0; xx < T; xx++) {
+                let s = 0;
+                for (let a = 0; a < D; a++) for (let c = 0; c < D; c++) s += Math.max(0, d.val[(yy * D + a) * 512 + xx * D + c] / 2 - 32 - 14);
+                m[(oy + yy) * Wm + ox + xx] = s / (D * D);
+              }
+            }
+          }
+          mosaics.push(m);
+          await new Promise((r) => setTimeout(r)); // laisse respirer l'interface
+        }
+        const lat = map.getCenter().lat;
+        const pxKm = (40075 * Math.cos((lat * Math.PI) / 180)) / ((512 * n) / D);
+        const B = 16;
+        const pairs = [[0, 1], [1, 2]].map(([a, c]) => {
+          const dt = (fr[picks[a]].time - fr[picks[c]].time) / 60;
+          const r = clamp(Math.ceil((130 * dt) / 60 / pxKm), 2, 12);
+          return { dt, ...blockMatch(mosaics[a], mosaics[c], Wm, Hm, B, r) };
+        });
+        const { cols, rows } = pairs[0];
+        const u = new Float32Array(cols * rows), v = new Float32Array(cols * rows), ok = new Uint8Array(cols * rows);
+        const valid = [];
+        for (let k = 0; k < cols * rows; k++) {
+          let su = 0, sv = 0, sw = 0;
+          for (const pr of pairs) { const o = pr.out[k]; if (o) { su += (o.u / pr.dt) * o.w; sv += (o.v / pr.dt) * o.w; sw += o.w; } }
+          if (sw) { u[k] = su / sw; v[k] = sv / sw; ok[k] = 1; valid.push(k); }
+        }
+        // Blocs sans pluie : déplacement médian ; puis lissage pour un champ continu
+        const med = (arr) => { const s = valid.map((k) => arr[k]).sort((a, c) => a - c); return s.length ? s[s.length >> 1] : 0; };
+        const mu = med(u), mv = med(v);
+        for (let k = 0; k < cols * rows; k++) if (!ok[k]) { u[k] = mu; v[k] = mv; }
+        for (let pass = 0; pass < 3; pass++) {
+          const nu = new Float32Array(u), nv = new Float32Array(v);
+          for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+            let su = 0, sv = 0, sw = 0;
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+              const yy = y + dy, xx = x + dx;
+              if (yy < 0 || yy >= rows || xx < 0 || xx >= cols) continue;
+              const w = (dx || dy ? 1 : 2) * (ok[yy * cols + xx] ? 2 : 1);
+              su += u[yy * cols + xx] * w; sv += v[yy * cols + xx] * w; sw += w;
+            }
+            nu[y * cols + x] = su / sw; nv[y * cols + x] = sv / sw;
+          }
+          u.set(nu); v.set(nv);
+        }
+        // Conversion en fractions du monde (projection Mercator) par minute
+        const k = D / (512 * n);
+        for (let i = 0; i < cols * rows; i++) { u[i] *= k; v[i] *= k; }
+        return {
+          ver: ++motionVer, path: fr[fr.length - 1].path, cols, rows, u, v,
+          ox: (t.x0 * 512 + (B * D) / 2) / (512 * n), oy: (t.y0 * 512 + (B * D) / 2) / (512 * n), cell: (B * D) / (512 * n),
+          area: b,
+        };
+      }
+
+      // Déplacement (fractions du monde par minute) en un point exprimé en fractions du monde
+      function motionAt(fx, fy) {
+        const mo = motion;
+        const gx = clamp((fx - mo.ox) / mo.cell, 0, mo.cols - 1), gy = clamp((fy - mo.oy) / mo.cell, 0, mo.rows - 1);
+        const x0 = Math.min(Math.floor(gx), mo.cols - 2 < 0 ? 0 : mo.cols - 2), y0 = Math.min(Math.floor(gy), mo.rows - 2 < 0 ? 0 : mo.rows - 2);
+        const x1 = Math.min(x0 + 1, mo.cols - 1), y1 = Math.min(y0 + 1, mo.rows - 1);
+        const kx = gx - x0, ky = gy - y0;
+        const at = (a) => (a[y0 * mo.cols + x0] * (1 - kx) + a[y0 * mo.cols + x1] * kx) * (1 - ky) + (a[y1 * mo.cols + x0] * (1 - kx) + a[y1 * mo.cols + x1] * kx) * ky;
+        return { u: at(mo.u), v: at(mo.v) };
+      }
+
+      // Tuile projetée : chaque pixel reprend l'intensité de la dernière image, là d'où la pluie arrive
+      async function computeNowcastTile(mins, coords) {
+        const mo = motion;
+        if (!mo) return null;
+        const sz = Math.min(coords.z, 7), f = 2 ** (coords.z - sz), n = 2 ** sz, WS = 512 * n;
+        const W = RV_W, sc = 2 / f, G = 8;
+        // Déplacement calculé sur une grille 9 × 9 puis interpolé (le champ est lisse)
+        const ddx = new Float32Array((G + 1) ** 2), ddy = new Float32Array((G + 1) ** 2);
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (let gj = 0; gj <= G; gj++) {
+          for (let gi = 0; gi <= G; gi++) {
+            const gx = (coords.x * 256 + (gi * W) / G) * sc, gy = (coords.y * 256 + (gj * W) / G) * sc;
+            const m = motionAt(gx / WS, gy / WS);
+            const k = gj * (G + 1) + gi;
+            ddx[k] = m.u * mins * WS; ddy[k] = m.v * mins * WS;
+            minX = Math.min(minX, gx - ddx[k]); maxX = Math.max(maxX, gx - ddx[k]);
+            minY = Math.min(minY, gy - ddy[k]); maxY = Math.max(maxY, gy - ddy[k]);
+          }
+        }
+        const tx0 = Math.floor((minX - 2) / 512), tx1 = Math.floor((maxX + 2) / 512);
+        const ty0 = Math.floor((minY - 2) / 512), ty1 = Math.floor((maxY + 2) / 512);
+        if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 16) return null;
+        const tw = tx1 - tx0 + 1, fields = [];
+        for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) fields.push(ty < 0 || ty >= n ? Promise.resolve(null) : nowcastField(mo.path, sz, mod(tx, n), ty));
+        const fs = await Promise.all(fields);
+        if (fs.some((d) => d === undefined)) return undefined;
+        if (fs.every((d) => !d)) return null;
+        const val = (x, y) => {
+          const tx = Math.floor(x / 512), ty = Math.floor(y / 512);
+          const d = fs[(ty - ty0) * tw + tx - tx0];
+          return d ? d.val[(y - ty * 512) * 512 + x - tx * 512] : NC_NONE;
+        };
+        const snowAt = (x, y) => {
+          const tx = Math.floor(x / 512), ty = Math.floor(y / 512);
+          const d = fs[(ty - ty0) * tw + tx - tx0];
+          return d ? d.snow[(y - ty * 512) * 512 + x - tx * 512] === 1 : false;
+        };
+        const codes = new Uint8Array(W * W);
+        let any = false;
+        for (let j = 0; j < W; j++) {
+          const gj = (j / W) * G, gj0 = Math.min(G - 1, Math.floor(gj)), kj = gj - gj0;
+          const gy = (coords.y * 256 + j + 0.5) * sc - 0.5;
+          for (let i = 0; i < W; i++) {
+            const gi = (i / W) * G, gi0 = Math.min(G - 1, Math.floor(gi)), ki = gi - gi0;
+            const k00 = gj0 * (G + 1) + gi0, k10 = k00 + 1, k01 = k00 + G + 1, k11 = k01 + 1;
+            const dx = (ddx[k00] * (1 - ki) + ddx[k10] * ki) * (1 - kj) + (ddx[k01] * (1 - ki) + ddx[k11] * ki) * kj;
+            const dy = (ddy[k00] * (1 - ki) + ddy[k10] * ki) * (1 - kj) + (ddy[k01] * (1 - ki) + ddy[k11] * ki) * kj;
+            const sx = (coords.x * 256 + i + 0.5) * sc - 0.5 - dx, sy = gy - dy;
+            const x0 = Math.floor(sx), y0 = Math.floor(sy), kx = sx - x0, ky = sy - y0;
+            const q = (val(x0, y0) * (1 - kx) + val(x0 + 1, y0) * kx) * (1 - ky) + (val(x0, y0 + 1) * (1 - kx) + val(x0 + 1, y0 + 1) * kx) * ky;
+            const v = q / 2 - 32;
+            if (v < 9) continue;
+            const c = pixelCode(v, snowAt(Math.round(sx), Math.round(sy)));
+            if (c) { codes[j * W + i] = c; any = true; }
+          }
+        }
+        return any ? codes : null;
+      }
+
+      // Point de départ, sur la dernière image, de la pluie qui sera en ce point dans « mins » minutes
+      function nowcastOrigin(latlng, mins) {
+        const p = map.project(latlng, 0).divideBy(256);
+        const m = motionAt(p.x, p.y);
+        return map.unproject(L.point(p.x - m.u * mins, p.y - m.v * mins).multiplyBy(256), 0);
+      }
+
+      // (Re)calcule le déplacement quand il manque ou que la vue sort de la zone analysée
+      async function updateMotion(force) {
+        if (layer !== "precip" || !radar.frames.length || !map) return;
+        if (!force && motion && motion.path === radar.frames[radar.frames.length - 1].path && motion.area.contains(map.getBounds())) return;
+        const token = ++motionToken;
+        status(true);
+        let mo = null;
+        try { mo = await computeMotion(); } catch { mo = null; }
+        status(false);
+        if (token !== motionToken || !isOpen || layer !== "precip") return;
+        motion = mo;
+        const t = frames[frameIdx]?.t;
+        const wasNow = frameIdx === nowIdx;
+        buildFrames();
+        showFrame(wasNow ? nowIdx : closestFrame(t));
       }
 
       // Une seule couche radar : changer d'image redessine ses tuiles à partir des codes en mémoire
@@ -4526,7 +4802,15 @@
         if (layer === "precip" && radar.frames.length) {
           const rf = radar.frames.map((f, ri) => ({ t: f.time, ri, type: "radar" }));
           const lastRadar = rf[rf.length - 1].t;
-          frames = rf.concat(model.filter((m) => m.t > lastRadar + 1800));
+          let last = lastRadar;
+          const nc = [];
+          if (motion) {
+            // Projection toutes les 10 min jusqu'à 2 h
+            const first = Math.ceil(now / 600) * 600;
+            for (let k = 0; k < 12; k++) { const t = first + k * 600; nc.push({ t, type: "nowcast", mins: Math.round((t - lastRadar) / 60) }); }
+            last = nc[nc.length - 1].t;
+          }
+          frames = rf.concat(nc, model.filter((m) => m.t > last + 1800));
           nowIdx = rf.length - 1;
         } else {
           frames = model;
@@ -4557,18 +4841,23 @@
         const now = Date.now() / 1000;
         let text;
         if (frameIdx === nowIdx) text = "Maintenant";
-        else if (f.t < now) {
+        else if (f.type === "nowcast") {
+          const m = Math.max(5, Math.round((f.t - now) / 300) * 5);
+          text = m >= 60 ? `Dans ${Math.floor(m / 60)}${NNBSP}h${m % 60 ? ` ${pad(m % 60)}` : ""}` : `Dans ${m}${NNBSP}min`;
+        } else if (f.t < now) {
           const m = Math.max(10, Math.round((now - f.t) / 600) * 10);
           text = m >= 60 ? `Il y a ${Math.floor(m / 60)}${NNBSP}h${m % 60 ? ` ${pad(m % 60)}` : ""}` : `Il y a ${m}${NNBSP}min`;
         } else text = `${dayLabel(f.t)} ${fmtHour(f.t, place.tz)}`;
         $("map-time-label").textContent = text;
-        $("map-time-source").textContent = f.type === "radar" ? "Radar observé" : "Prévision";
+        $("map-time-source").textContent = f.type === "radar" ? "Radar observé" : f.type === "nowcast" ? "Projection du radar" : "Prévision";
         const g = currentGrid();
         const km = g ? Math.round(((g.north - g.south) / (g.rows - 1)) * 111) : null;
         const src = $("lg-src");
         if (src) {
           src.textContent = f.type === "radar"
             ? "Mesure radar (RainViewer). Zones assombries : aucune couverture radar."
+            : f.type === "nowcast"
+            ? "Pluies observées prolongées selon leur déplacement : fiable surtout la première heure."
             : `Estimation du modèle (Open-Meteo), un point tous les ${km ? `${km}${NNBSP}km` : "quelques km"}, interpolé.`;
         }
       }
@@ -4597,15 +4886,23 @@
         if (layer !== "precip" && map.hasLayer(radarLayer)) map.removeLayer(radarLayer);
       }
 
+      // Clé de l'image radar (observée ou projetée) d'un moment de la frise, sinon null
+      function frameKey(f) {
+        if (!f) return null;
+        if (f.type === "radar") return radar.frames[f.ri]?.path || null;
+        if (f.type === "nowcast" && motion) return `nc|${motion.ver}|${f.mins}`;
+        return null;
+      }
+
       function syncRadarOpacity() {
         const f = frames[frameIdx];
-        const radarShown = layer === "precip" && f && f.type === "radar";
+        const radarShown = layer === "precip" && !!frameKey(f);
         if (radarShown) {
-          radarLayer.setPath(radar.frames[f.ri].path);
+          radarLayer.setPath(frameKey(f));
           if (!map.hasLayer(radarLayer)) radarLayer.addTo(map);
           // On prépare aussi l'image suivante, pour ménager le serveur radar sans faire attendre
-          const nf = radar.frames[f.ri + 1];
-          if (nf) radarLayer.prepare(nf.path);
+          const nk = frameKey(frames[frameIdx + 1]);
+          if (nk) radarLayer.prepare(nk);
         } else if (map.hasLayer(radarLayer)) map.removeLayer(radarLayer);
         if (coverage) {
           if (radarShown && !map.hasLayer(coverage)) coverage.addTo(map);
@@ -4654,13 +4951,17 @@
       // observées (net) ; depuis une prévision, on parcourt les prévisions
       function playRange() {
         const f = frames[frameIdx];
-        if (f && f.type === "radar") return [0, nowIdx];
+        if (f && (f.type === "radar" || f.type === "nowcast")) {
+          let end = nowIdx;
+          while (frames[end + 1] && frames[end + 1].type === "nowcast") end++;
+          return [0, end];
+        }
         const first = frames.findIndex((x) => x.type === "model");
         return [Math.max(0, first), frames.length - 1];
       }
 
       // Vrai si l'image est prête à s'afficher (et lance son calcul sinon)
-      const framePrepared = (f) => !f || f.type !== "radar" || !radar.frames[f.ri] || radarLayer.prepare(radar.frames[f.ri].path);
+      const framePrepared = (f) => { const k = frameKey(f); return !k || radarLayer.prepare(k); };
 
       function startPlay() {
         let [from, to] = playRange();
@@ -4687,7 +4988,7 @@
           }
           waited = 0;
           showFrame(next);
-          playTimer = setTimeout(step, frames[next].type === "radar" ? 500 : 300);
+          playTimer = setTimeout(step, frames[next].type === "model" ? 300 : 500);
         };
         playTimer = setTimeout(step, 150);
       }
@@ -4839,8 +5140,10 @@
 
       async function onClick(e) {
         const f = frames[frameIdx];
-        if (layer === "precip" && f && f.type === "radar") {
-          const r = await radarAt(radar.frames[f.ri].path, e.latlng);
+        if (layer === "precip" && f && (f.type === "radar" || (f.type === "nowcast" && motion))) {
+          const r = f.type === "radar"
+            ? await radarAt(radar.frames[f.ri].path, e.latlng)
+            : await radarAt(motion.path, nowcastOrigin(e.latlng, f.mins));
           if (!r || frames[frameIdx] !== f) return;
           if (r.dbz === null) popup(e.latlng, "Pas de précipitations détectées");
           else if (r.snow) popup(e.latlng, `Neige <b>${r.dbz < 20 ? "faible" : r.dbz < 30 ? "modérée" : "forte"}</b>`);
@@ -4894,7 +5197,7 @@
         coverage = makeCoverageLayer();
 
         map.on("zoomstart", () => { pane.style.opacity = "0"; });
-        map.on("moveend", () => { pane.style.opacity = "1"; draw(); scheduleFetch(); });
+        map.on("moveend", () => { pane.style.opacity = "1"; draw(); scheduleFetch(); updateMotion(); });
         map.on("resize", () => draw());
         map.on("click", onClick);
 
@@ -4914,6 +5217,7 @@
         buildFrames();
         showFrame(nowIdx);
         if (layer === "wind") startWind(); else stopWind();
+        updateMotion();
       }
 
       function setLayer(kind) {
