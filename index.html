@@ -1577,36 +1577,151 @@
       *, *::before, *::after { animation: none !important; transition: none !important; }
     }
 
-    /* ---------- Écran mural : grande horloge et météo, sur le ciel animé ---------- */
-    .wall { position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center; padding: calc(var(--safe-top) + 4vmin) 4vmin 4vmin; background: rgba(4, 12, 28, 0.18); cursor: none; overflow: hidden; }
+    /* ---------- Écran mural : station météo plein écran, mêmes cartes en verre que les widgets ---------- */
+    /* Tout est dimensionné avec --u pour remplir l'écran sans défilement, du petit écran de tablette à la télévision */
+    .wall {
+      --u: max(6px, min(0.78vw, 1.14vh));
+      position: fixed; inset: 0; z-index: 120;
+      display: flex; align-items: center; justify-content: center;
+      padding: calc(var(--safe-top) + var(--u) * 3) calc(var(--u) * 3.4) calc(var(--u) * 2.4);
+      background: rgba(4, 12, 28, 0.16);
+      cursor: none; overflow: hidden auto; scrollbar-width: none;
+    }
+    .wall::-webkit-scrollbar { display: none; }
     .wall[hidden] { display: none; }
     body.wall-open #weather-content { visibility: hidden; } /* seul le ciel animé reste derrière */
     .wall.show-ui { cursor: default; }
-    .wall-in { width: 100%; max-width: 1500px; display: grid; grid-template-columns: 1fr 1fr; gap: 3.5vmin 5vmin; align-items: center; transition: transform 3s ease; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.22); }
-    .wl-clock b { display: block; font-family: var(--display); font-size: clamp(64px, 19vmin, 250px); font-weight: 300; line-height: 0.95; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-    .wl-clock span { display: block; margin-top: 1vmin; font-size: clamp(16px, 3.3vmin, 40px); color: var(--text-2); }
-    .wl-now { display: flex; align-items: center; justify-content: flex-end; gap: 3vmin; }
-    .wl-now > svg { width: clamp(72px, 17vmin, 210px); height: auto; flex: none; }
-    .wl-temp b { display: block; font-family: var(--display); font-size: clamp(56px, 15vmin, 200px); font-weight: 400; line-height: 1; }
-    .wl-temp span { display: block; margin-top: 0.6vmin; font-size: clamp(15px, 2.9vmin, 34px); color: var(--text-2); }
-    .wl-temp span:first-of-type { color: var(--text); }
-    .wl-rain, .wl-day { border-radius: 2.6vmin; background: var(--card); -webkit-backdrop-filter: blur(22px) saturate(150%); backdrop-filter: blur(22px) saturate(150%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
-    .wl-rain { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 3vmin; padding: 2.2vmin 3vmin; }
-    .wl-rain p { margin: 0; font-size: clamp(16px, 3vmin, 36px); line-height: 1.3; }
-    .wl-rain svg { width: 100%; height: auto; }
-    .wl-days { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2vmin; }
-    .wl-day { display: flex; flex-direction: column; align-items: center; gap: 0.5vmin; padding: 1.8vmin 1vmin; font-size: clamp(14px, 2.7vmin, 32px); font-variant-numeric: tabular-nums; }
-    .wl-day svg { width: clamp(32px, 7.5vmin, 90px); height: auto; }
-    .wl-day b { font-weight: 600; }
-    .wl-day i { font-style: normal; color: var(--text-2); }
-    .wl-day em { font-style: normal; font-size: 0.75em; font-weight: 700; color: var(--pop); }
-    .wl-foot { grid-column: 1 / -1; text-align: center; font-size: clamp(12px, 1.8vmin, 20px); color: var(--text-3); }
+    .wall-in {
+      --g: calc(var(--u) * 1.8);
+      width: 100%; max-width: 2000px; margin: auto 0;
+      display: grid; gap: var(--g);
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      grid-template-areas:
+        "clock clock clock clock clock hero hero hero hero hero hero hero"
+        "tiles tiles tiles tiles tiles tiles tiles tiles tiles tiles tiles tiles"
+        "rain rain rain rain rain hours hours hours hours hours hours hours"
+        "days days days days days days days days days days days days"
+        "foot foot foot foot foot foot foot foot foot foot foot foot";
+      transition: transform 3s ease;
+    }
+
+    /* Horloge, posée directement sur le ciel */
+    .wl-clock { grid-area: clock; align-self: center; min-width: 0; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.2); }
+    .wl-chip {
+      display: inline-flex; align-items: center; gap: calc(var(--u) * 0.7); max-width: 100%;
+      padding: calc(var(--u) * 0.5) calc(var(--u) * 1.3);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+      -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+      font-size: calc(var(--u) * 1.45); font-weight: 600; white-space: nowrap; text-shadow: none;
+    }
+    .wl-chip > svg { width: calc(var(--u) * 1.5); height: calc(var(--u) * 1.5); flex: none; }
+    .wl-chip i { width: calc(var(--u) * 0.7); height: calc(var(--u) * 0.7); flex: none; border-radius: 50%; background: #6ff0a0; box-shadow: 0 0 0 calc(var(--u) * 0.3) rgba(111, 240, 160, 0.25); }
+    .wl-chip i.old { background: #ffd36b; box-shadow: 0 0 0 calc(var(--u) * 0.3) rgba(255, 211, 107, 0.25); }
+    .wl-time { display: block; margin-top: calc(var(--u) * 0.6); font-family: var(--display); font-size: calc(var(--u) * 13.5); font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .wl-date { display: block; margin-top: calc(var(--u) * 0.5); font-size: calc(var(--u) * 2.3); font-weight: 500; }
+
+    /* Carte « Maintenant » : même dégradé teinté par le ciel que le widget vedette */
+    .wl-hero {
+      grid-area: hero; display: flex; gap: calc(var(--u) * 2.4); min-width: 0;
+      padding: calc(var(--u) * 2) calc(var(--u) * 2.4) calc(var(--u) * 2) calc(var(--u) * 2.6);
+      border-radius: calc(var(--u) * 2.2);
+      background: linear-gradient(150deg, var(--hero-a, rgba(110, 170, 240, 0.75)), var(--hero-b, rgba(40, 80, 150, 0.6)));
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28), 0 calc(var(--u) * 1.4) calc(var(--u) * 4) var(--hero-glow, rgba(20, 50, 110, 0.35));
+      -webkit-backdrop-filter: blur(22px) saturate(150%); backdrop-filter: blur(22px) saturate(150%);
+    }
+    .wl-hero-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+    .wl-hero .wl-chip { background: rgba(255, 255, 255, 0.18); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; font-size: calc(var(--u) * 1.3); overflow: hidden; text-overflow: ellipsis; }
+    .wl-title { margin: calc(var(--u) * 1.1) 0 0; font-family: var(--display); font-size: calc(var(--u) * 3); font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.12); }
+    .wl-title em { font-family: ui-serif, "New York", Georgia, serif; font-style: italic; font-weight: 500; }
+    .wl-text { margin: calc(var(--u) * 0.6) 0 0; font-size: calc(var(--u) * 1.6); line-height: 1.35; color: rgba(255, 255, 255, 0.86); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .wl-stats { display: flex; margin-top: auto; padding-top: calc(var(--u) * 1.3); }
+    .wl-stats > div { display: flex; flex-direction: column; padding: 0 calc(var(--u) * 1.7); border-left: 1px solid rgba(255, 255, 255, 0.32); }
+    .wl-stats > div:first-child { padding-left: 0; border-left: 0; }
+    .wl-stats b { font-family: var(--display); font-size: calc(var(--u) * 2.5); font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .wl-stats span { font-size: calc(var(--u) * 1.3); color: rgba(255, 255, 255, 0.78); white-space: nowrap; }
+    .wl-ring { position: relative; flex: none; align-self: center; width: calc(var(--u) * 16.5); height: calc(var(--u) * 16.5); }
+    .wl-ring > svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+    .wl-ring circle { fill: none; stroke-width: 8; }
+    .wl-ring .trk { stroke: rgba(255, 255, 255, 0.22); }
+    .wl-ring .val { stroke: #fff; stroke-linecap: round; filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.5)); }
+    .wl-ring-c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .wl-ring-c svg { width: calc(var(--u) * 4.4); height: calc(var(--u) * 4.4); margin-bottom: calc(var(--u) * -0.2); }
+    .wl-ring-c b { font-family: var(--display); font-size: calc(var(--u) * 4.8); font-weight: 500; line-height: 1.05; font-variant-numeric: tabular-nums; }
+    .wl-ring-c span { font-size: calc(var(--u) * 1.25); color: rgba(255, 255, 255, 0.82); }
+
+    /* Cartes en verre (mêmes bords, en-têtes et pastilles que les widgets du tableau de bord) */
+    .wl-card {
+      display: flex; flex-direction: column; min-width: 0; min-height: 0;
+      border-radius: calc(var(--u) * 2);
+      background: var(--card);
+      -webkit-backdrop-filter: blur(22px) saturate(150%); backdrop-filter: blur(22px) saturate(150%);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.13), 0 calc(var(--u) * 0.8) calc(var(--u) * 2.6) rgba(0, 0, 0, 0.1);
+      transition: background-color 1.2s ease;
+    }
+    .wl-head { display: flex; align-items: center; gap: calc(var(--u) * 0.9); min-width: 0; padding: calc(var(--u) * 1.3) calc(var(--u) * 1.5) 0; font-size: calc(var(--u) * 1.2); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-2); }
+    .wl-head > svg:first-child { width: calc(var(--u) * 2.7); height: calc(var(--u) * 2.7); flex: none; padding: calc(var(--u) * 0.62); border-radius: calc(var(--u) * 0.8); background: rgba(255, 255, 255, 0.13); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); color: var(--acc, #fff); }
+    .wl-head > span:not(.tag-w) { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .wall .tag-w { padding: calc(var(--u) * 0.2) calc(var(--u) * 0.8); font-size: calc(var(--u) * 1.1); }
+
+    /* Petites cartes : vent, humidité, pression, air, UV… */
+    .wl-tiles { grid-area: tiles; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--g); }
+    .wl-tile .wl-body { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; padding: calc(var(--u) * 0.7) calc(var(--u) * 1.5) calc(var(--u) * 1.3); }
+    .wl-val { display: flex; align-items: center; gap: calc(var(--u) * 0.6); font-family: var(--display); font-size: calc(var(--u) * 3.4); font-weight: 500; line-height: 1.1; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .wl-val small { font-size: 0.5em; font-weight: 600; color: var(--text-2); }
+    .wl-val svg { width: 0.62em; height: 0.62em; flex: none; color: var(--acc, #fff); transition: transform 0.6s ease; }
+    .wl-sub { margin: calc(var(--u) * 0.3) 0 0; font-size: calc(var(--u) * 1.25); line-height: 1.3; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .wl-tile .bar, .wl-tile .meter { height: calc(var(--u) * 0.6); margin-top: calc(var(--u) * 0.8); }
+    .wl-tile .bar b { width: calc(var(--u) * 0.9); height: calc(var(--u) * 0.9); margin: calc(var(--u) * -0.45) 0 0 calc(var(--u) * -0.45); }
+    .wl-tile:has(.bar, .meter) .wl-sub { -webkit-line-clamp: 1; }
+
+    /* Pluie dans l'heure */
+    .wl-rain { grid-area: rain; }
+    .wl-rain-b { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); align-items: center; gap: calc(var(--u) * 1.6); padding: calc(var(--u) * 0.6) calc(var(--u) * 1.5) calc(var(--u) * 1.2); }
+    .wl-rain-b b { font-family: var(--display); font-size: calc(var(--u) * 2.6); font-weight: 500; line-height: 1.15; }
+    .wl-rain-b p { margin: calc(var(--u) * 0.4) 0 0; font-size: calc(var(--u) * 1.35); line-height: 1.3; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+    .wl-rain-b svg { display: block; width: 100%; height: auto; max-height: calc(var(--u) * 11); }
+
+    /* Heure par heure */
+    .wl-hours { grid-area: hours; }
+    .wl-hrs { flex: 1; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); align-items: center; padding: calc(var(--u) * 0.6) calc(var(--u) * 0.8) calc(var(--u) * 1.2); text-align: center; font-variant-numeric: tabular-nums; }
+    .wl-hr { display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * 0.35); min-width: 0; }
+    .wl-hr > span { font-size: calc(var(--u) * 1.4); color: var(--text-2); white-space: nowrap; }
+    .wl-hr.now > span { color: var(--text); font-weight: 700; }
+    .wl-hr .ic { position: relative; display: grid; place-items: center; height: calc(var(--u) * 4.6); }
+    .wl-hr .ic svg { width: calc(var(--u) * 3.6); height: calc(var(--u) * 3.6); }
+    .wl-hr em, .wl-day em { font-style: normal; font-size: calc(var(--u) * 1.1); font-weight: 700; line-height: 1; color: var(--pop); }
+    .wl-hr .ic em { position: absolute; bottom: calc(var(--u) * -0.4); }
+    .wl-hr b { font-family: var(--display); font-size: calc(var(--u) * 2.2); font-weight: 600; }
+
+    /* Prévisions des prochains jours, avec la même barre de températures que le widget 10 jours */
+    .wl-days { grid-area: days; }
+    .wl-dys { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: calc(var(--u) * 0.5) 0 calc(var(--u) * 1.3); font-variant-numeric: tabular-nums; }
+    .wl-day { display: flex; flex-direction: column; align-items: center; gap: calc(var(--u) * 0.35); min-width: 0; padding: 0 calc(var(--u) * 1); border-left: 1px solid var(--hair); }
+    .wl-day:first-child { border-left: 0; }
+    .wl-day > span { font-size: calc(var(--u) * 1.5); font-weight: 600; white-space: nowrap; }
+    .wl-day .ic { display: grid; place-items: center; height: calc(var(--u) * 4.2); }
+    .wl-day .ic svg { width: calc(var(--u) * 3.8); height: calc(var(--u) * 3.8); }
+    .wl-day .t { display: flex; align-items: baseline; gap: calc(var(--u) * 0.8); white-space: nowrap; }
+    .wl-day .t b { font-family: var(--display); font-size: calc(var(--u) * 2.2); font-weight: 600; }
+    .wl-day .t i { font-style: normal; font-size: calc(var(--u) * 1.8); color: var(--text-2); }
+    .wl-day .bar { width: 100%; max-width: calc(var(--u) * 12); height: calc(var(--u) * 0.55); margin-top: calc(var(--u) * 0.3); }
+    .wl-day em:empty::before { content: "\00a0"; }
+
+    .wl-foot { grid-area: foot; text-align: center; font-size: calc(var(--u) * 1.15); color: var(--text-3); }
     .wall-exit { position: absolute; top: calc(var(--safe-top) + 16px); right: 16px; opacity: 0; pointer-events: none; transition: opacity 0.3s ease; }
     .wall.show-ui .wall-exit { opacity: 1; pointer-events: auto; }
+
+    /* Tablette ou écran posé en hauteur : tout sur une colonne */
     @media (orientation: portrait) {
-      .wall-in { grid-template-columns: 1fr; text-align: center; }
-      .wl-now { justify-content: center; }
-      .wl-rain { grid-template-columns: 1fr; }
+      .wall { --u: max(6px, min(1.2vw, 0.7vh)); }
+      .wall-in {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "clock" "hero" "tiles" "rain" "hours" "days" "foot";
+      }
+      .wl-clock { text-align: center; }
+      .wl-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
 
     /* ---------- Fiches détaillées des widgets ---------- */
@@ -6510,8 +6625,13 @@
           grid.appendChild(el);
         }
         fill(el, wd);
+        last.set(wd.id, wd);
         available.add(wd.id);
       }
+
+      // Dernières données de chaque widget, reprises par l'écran mural
+      const last = new Map();
+      const tile = (id) => (available.has(id) ? last.get(id) : undefined);
 
       function setContent(list) {
         const got = new Set(list.map((wd) => wd.id));
@@ -6531,7 +6651,7 @@
 
       function patch(wd) {
         const el = cards.get(wd.id);
-        if (el && available.has(wd.id)) fill(el, wd);
+        if (el && available.has(wd.id)) { fill(el, wd); last.set(wd.id, wd); }
       }
 
       /* Retirer : le widget se floute et rétrécit, les autres comblent le vide */
@@ -6760,7 +6880,7 @@
       else window.addEventListener("resize", onGridResize);
 
       const stopEditing = () => grid.classList.remove("editing");
-      return { setContent, patch, upsert, closeMenu, stopEditing };
+      return { setContent, patch, upsert, tile, closeMenu, stopEditing };
     })();
 
     /* =====================================================
@@ -7486,19 +7606,85 @@
       let tick = 0, lock = null, uiTimer = 0, wasFs = false, lastMin = -1, lastFull = 0;
       const isOpen = () => !el.hidden;
 
+      // Petites cartes, par ordre d'utilité pour un écran de maison : on garde les 6 premières disponibles
+      const WALL_TILES = ["wind", "humidity", "pressure", "aq", "uv", "sun", "feels", "visibility", "clouds"];
+      const ARROW_PATH = '<path d="M8 1.5l4.5 12L8 11l-4.5 2.5z"/>';
+
+      function tileCard(id, c) {
+        const wd = Dash.tile(id);
+        if (!wd) return "";
+        const def = WIDGETS[id];
+        const label = { aq: "Air", uv: "UV" }[id] || wd.label || def.label; // place comptée à côté de la pastille
+        const tag = wd.tag ? `<span class="tag-w ${wd.tag[1] || ""}">${esc(wd.tag[0])}</span>` : "";
+        // Le vent souffle vers l'opposé de sa provenance : la flèche montre où il va
+        const dir = Number(c.wind?.deg);
+        const arrow = id === "wind" && Number(wd.value) >= 2 && Number.isFinite(dir) ? `<svg viewBox="0 0 16 16" fill="currentColor" style="transform:rotate(${Math.round(dir + 180)}deg)" aria-hidden="true">${ARROW_PATH}</svg>` : "";
+        return `<div class="wl-card wl-tile" style="--acc:${def.acc}">
+          <div class="wl-head">${wd.icon || ICON[def.icon]}<span>${esc(label)}</span>${tag}</div>
+          <div class="wl-body"><div class="wl-val">${arrow}${esc(wd.value)}${wd.unit ? `<small>${wd.unit}</small>` : ""}</div>${wd.bar || ""}<p class="wl-sub">${wd.sub || ""}</p></div></div>`;
+      }
+
       function render() {
         if (!isOpen() || !heroCtx || !normalsCtx) return;
-        const { c, tz, model } = heroCtx;
+        const { c, next, tz, model } = heroCtx;
         const { days, noonShift } = normalsCtx;
         const now = Math.floor(Date.now() / 1000);
         const date = cap(cityDate(now, tz).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }));
+        const today = days[0];
         const rain = rainSoonTile(model, now, tz);
+
+        // Anneau : température actuelle entre le minimum et le maximum du jour
+        const k = clamp((c.main.temp - today.min) / Math.max(1, today.max - today.min));
+        const pop = Math.max(0, ...next.slice(0, 12).map((h) => h.pop || 0));
+        const stats = [[deg(today.max), "Max."], [deg(today.min), "Min."], [`${Math.round(pop * 100)}${NNBSP}%`, "Pluie sur 12 h"]]
+          .map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("");
+
+        const tiles = WALL_TILES.filter((id) => Dash.tile(id)).slice(0, 6).map((id) => tileCard(id, c)).join("");
+
+        const hrs = [{ dt: now, temp: c.main.temp, icon: c.weather[0].icon, pop: 0, now: true }, ...next.slice(0, 7)];
+        const hourLabel = (dt) => (model.source === "owm" ? fmtTime(dt, tz) : fmtHour(dt, tz));
+
+        const shown = days.slice(0, 7);
+        const gMin = Math.min(...shown.map((d) => d.min)), gMax = Math.max(...shown.map((d) => d.max));
+        const span = Math.max(1, gMax - gMin);
+
         inner.innerHTML = `
-          <div class="wl-clock"><b>${fmtTime(now, tz)}</b><span>${esc(date)}${city ? ` · ${esc(city.name)}` : ""}</span></div>
-          <div class="wl-now">${weatherIcon(c.weather[0].icon, 160)}<div class="wl-temp"><b>${deg(c.main.temp)}</b><span>${esc(cap(c.weather[0].description))}</span><span>Max. ${deg(days[0].max)} · Min. ${deg(days[0].min)} · Ressenti ${deg(c.main.feels_like)}</span></div></div>
-          ${rain ? `<div class="wl-rain"><p>${esc(rain.rain.text)}</p>${rain.extra}</div>` : ""}
-          <div class="wl-days">${days.slice(0, 5).map((d, i) => `<div class="wl-day"><span>${i ? dayName(d.dt + noonShift, tz) : "Auj."}</span>${weatherIcon(d.icon, 64)}<b>${deg(d.max)}</b><i>${deg(d.min)}</i>${popLabel(d.pop) ? `<em>${popLabel(d.pop)}</em>` : ""}</div>`).join("")}</div>
-          <div class="wl-foot">Données mises à jour à ${fmtTime(Math.floor(lastRender / 1000), tz)} · Weather-Net</div>`;
+          <div class="wl-clock">
+            <span class="wl-chip">${ICON.pin}${esc(city ? city.name : "")}</span>
+            <b class="wl-time">${fmtTime(now, tz)}</b>
+            <span class="wl-date">${esc(date)}</span>
+          </div>
+          <section class="wl-hero">
+            <div class="wl-hero-main">
+              <span class="wl-chip">${$("hw-badge").innerHTML}</span>
+              <h2 class="wl-title">${$("hw-title").innerHTML}</h2>
+              <p class="wl-text">${esc($("hourly-text").textContent)}</p>
+              <div class="wl-stats">${stats}</div>
+            </div>
+            <div class="wl-ring">
+              <svg viewBox="0 0 118 118" aria-hidden="true"><circle class="trk" cx="59" cy="59" r="52"/><circle class="val" cx="59" cy="59" r="52" stroke-dasharray="326.73" stroke-dashoffset="${(326.73 * (1 - Math.max(k, 0.02))).toFixed(1)}"/></svg>
+              <div class="wl-ring-c">${weatherIcon(c.weather[0].icon, 44)}<b>${deg(c.main.temp)}</b><span>Ressenti ${deg(c.main.feels_like)}</span></div>
+            </div>
+          </section>
+          ${tiles ? `<div class="wl-tiles">${tiles}</div>` : ""}
+          ${rain ? `<section class="wl-card wl-rain" style="--acc:${WIDGETS.nowcast.acc}">
+            <div class="wl-head">${ICON.umbrella}<span>Pluie dans l'heure</span><span class="tag-w ${rain.tag[1]}">${esc(rain.tag[0])}</span></div>
+            <div class="wl-rain-b"><div><b>${esc(rain.value)}</b><p>${rain.sub}</p></div>${rain.extra}</div>
+          </section>` : ""}
+          <section class="wl-card wl-hours" style="--acc:${WIDGETS.hourly.acc}${rain ? "" : ";grid-column:1/-1"}">
+            <div class="wl-head">${ICON.clock}<span>Heure par heure</span></div>
+            <div class="wl-hrs">${hrs.map((h) => `<div class="wl-hr${h.now ? " now" : ""}"><span>${h.now ? "Maint." : hourLabel(h.dt)}</span><span class="ic">${weatherIcon(h.icon, 36)}${popLabel(h.pop) ? `<em>${popLabel(h.pop)}</em>` : ""}</span><b>${deg(h.temp)}</b></div>`).join("")}</div>
+          </section>
+          <section class="wl-card wl-days" style="--acc:${WIDGETS.daily.acc}">
+            <div class="wl-head">${ICON.calendar}<span>Prévisions sur ${shown.length} jours</span></div>
+            <div class="wl-dys">${shown.map((d, i) => {
+              const left = ((d.min - gMin) / span) * 100, width = Math.max(4, ((d.max - d.min) / span) * 100);
+              return `<div class="wl-day"><span>${i ? dayName(d.dt + noonShift, tz) : "Auj."}</span><span class="ic">${weatherIcon(d.icon, 38)}</span><em>${popLabel(d.pop)}</em>
+                <span class="t"><b>${deg(d.max)}</b><i>${deg(d.min)}</i></span>
+                <span class="bar"><i style="left:${left.toFixed(1)}%;width:${Math.min(width, 100 - left).toFixed(1)}%;background:linear-gradient(90deg,${tempColor(d.min)},${tempColor(d.max)})"></i></span></div>`;
+            }).join("")}</div>
+          </section>
+          <div class="wl-foot">Mis à jour à ${fmtTime(Math.floor(lastRender / 1000), tz)} · actualisation automatique · Weather-Net</div>`;
         lastFull = Date.now();
       }
 
@@ -7510,7 +7696,7 @@
         if (m === lastMin) return;
         lastMin = m;
         if (Date.now() - lastFull > 5 * 60 * 1000) render();
-        else { const b = inner.querySelector(".wl-clock b"); if (b) b.textContent = fmtTime(Math.floor(Date.now() / 1000), heroCtx.tz); }
+        else { const b = inner.querySelector(".wl-time"); if (b) b.textContent = fmtTime(Math.floor(Date.now() / 1000), heroCtx.tz); }
         inner.style.transform = `translate(${Math.round((Math.random() - 0.5) * 16)}px, ${Math.round((Math.random() - 0.5) * 12)}px)`;
       }
 
