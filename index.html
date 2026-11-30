@@ -1199,6 +1199,8 @@
     .map-legend .lg-title { margin-bottom: 7px; font-size: 12px; font-weight: 700; }
     .map-legend .lg-bar { height: 8px; border-radius: 4px; }
     .map-legend .lg-ticks { display: flex; justify-content: space-between; margin-top: 4px; color: var(--text-2); }
+    .map-legend .lg-seg { display: flex; margin-bottom: 8px; }
+    .map-legend .lg-seg button { flex: 1; }
 
     .map-layers { display: flex; flex-direction: column; padding: 4px; }
 
@@ -2428,7 +2430,8 @@
         `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max,snowfall_sum,precipitation_sum`;
       // Mer : vagues, houle et température de l'eau (vide à l'intérieur des terres)
       const marineUrl = `${marineApi}?latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime` +
-        `&current=wave_height,wave_direction,wave_period,swell_wave_height,swell_wave_period,sea_surface_temperature&daily=wave_height_max`;
+        `&current=wave_height,wave_direction,wave_period,swell_wave_height,swell_wave_period,sea_surface_temperature&daily=wave_height_max` +
+        `&hourly=wave_height,wave_direction,wave_period,swell_wave_height,sea_surface_temperature&forecast_days=8`;
       // Qualité de l'air (Open-Meteo, sans clé)
       const airUrl = `${airApi}?latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime&forecast_hours=24` +
         `&current=european_aqi,pm2_5,pm10,nitrogen_dioxide,ozone,${POLLENS.map((p) => p[0]).join(",")}&hourly=european_aqi`;
@@ -2442,7 +2445,7 @@
         `&forecast_days=31&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,weather_code`;
       // Détails des widgets : courbes heure par heure sur 10 jours
       const detailUrl = `${forecastApi}?latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime&wind_speed_unit=kmh&forecast_days=10` +
-        `&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,uv_index,visibility,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,precipitation,precipitation_probability,weather_code,is_day` +
+        `&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,uv_index,visibility,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,precipitation,precipitation_probability,weather_code,is_day,snowfall,snow_depth,freezing_level_height` +
         `&daily=sunrise,sunset,daylight_duration,uv_index_max`;
       const [current, meteo, airData, ensemble, ec46Data, detailData, marineData] = await Promise.all([
         fetchData(`${apiBase}/weather?${params}`), fetchData(meteoUrl), fetchData(airUrl), fetchData(ensembleUrl), fetchData(ec46Url), fetchData(detailUrl), fetchData(marineUrl),
@@ -2785,7 +2788,7 @@
       if (Number.isFinite(sst) && Number.isFinite(h)) parts.push("Modèle marin.");
       const state = Number.isFinite(h) ? SEA_STATES.find(([lim]) => h < lim)[1] : null;
       return {
-        id: "sea",
+        id: "sea", detail: "sea",
         value: Number.isFinite(sst) ? `${num(sst, 1)}°` : num(h, 1),
         unit: Number.isFinite(sst) ? "dans l'eau" : "m",
         sub: esc(parts.join(" ") || "Données marines du modèle."),
@@ -2828,7 +2831,7 @@
           `<text x="${(X + bw / 2).toFixed(1)}" y="69" text-anchor="middle" font-size="9" fill="rgba(255,255,255,.6)">${k ? lab : "Auj."}</text>`;
       }).join("");
       return {
-        id: "snow",
+        id: "snow", detail: "snow",
         value: depth >= 1 ? String(Math.round(depth)) : num(total, total < 10 ? 1 : 0),
         unit: depth >= 1 ? "cm au sol" : "cm",
         sub: esc(parts.join(" ")),
@@ -2973,14 +2976,15 @@
 
       renderMonth(buildMonth(days, data.ec46, model, now, tz, noonShift), tz);
 
-      Detail.setData({ detail: data.detail, c, model, tz, place });
+      const seaWd = marineTile(data.marine, tz, now), snowWd = snowTile(data.meteo, now, tz);
+      Detail.setData({ detail: data.detail, c, model, tz, place, marine: data.marine, elevation: data.meteo?.elevation, snowOn: !!snowWd });
       clockTz = tz;
       lastMinute = Math.floor(Date.now() / 60000);
       if (rainSoon.key !== placeKey()) rainSoon = { key: "", res: null };
       normalsCtx = { days, tz, noonShift };
       modelsCtx = { data, model, tz };
       Dash.setContent([clockWidget(tz), ...buildTiles(c, model, days, sunrise, sunset, now, data.air), rainSoonTile(model, now, tz), pollenTile(data.air),
-        marineTile(data.marine, tz, now), snowTile(data.meteo, now, tz), normalsTile()].filter(Boolean));
+        seaWd, snowWd, normalsTile()].filter(Boolean));
       heroCtx = { c, next, tz, model };
       applyRainSoon();
       refreshRainSoon();
@@ -3011,7 +3015,7 @@
       const hIdx = mh ? Math.max(0, mh.time.findIndex((t) => t > now) - 1) : -1;
       WxMap.setPlace({
         lat: place.lat, lon: place.lon, tz, name: place.name, temp: c.main.temp, wind: msToKmh(c.wind.speed), aqi: data.air?.current?.european_aqi ?? null,
-        clouds: c.clouds?.all ?? null, snow: hIdx >= 0 && Number.isFinite(mh.snow_depth?.[hIdx]) ? mh.snow_depth[hIdx] * 100 : null,
+        clouds: c.clouds?.all ?? null, sea: data.marine?.current ? { h: data.marine.current.wave_height, sst: data.marine.current.sea_surface_temperature } : null, snow: hIdx >= 0 && Number.isFinite(mh.snow_depth?.[hIdx]) ? mh.snow_depth[hIdx] * 100 : null,
       });
     }
 
@@ -3072,11 +3076,11 @@
         ["Normales de saison", "cal", normals.key === placeKey() && normals.days
           ? "Moyenne 1991-2020 de la réanalyse ERA5 (ECMWF, service Copernicus), via Open-Meteo, lissée sur une semaine autour de chaque jour. Une réanalyse reconstitue le temps passé à partir des observations : elle peut différer d'environ un degré des normales d'une station précise."
           : "Moyennes 1991-2020 de la réanalyse ERA5, chargées après le reste de la page ; indisponibles pour le moment (service saturé ou injoignable)."],
-        ["Mer", "mod", data.marine ? "Modèles de vagues (Météo-France, ECMWF, DWD) et température de surface de la mer, via Open-Meteo Marine. Valeurs au large le plus proche : près des côtes, les vagues peuvent être plus faibles dans une baie abritée." : "Affichée seulement pour les lieux en bord de mer."],
+        ["Mer", "mod", data.marine ? "Modèles de vagues (Météo-France, ECMWF, DWD) et température de surface de la mer, via Open-Meteo Marine, heure par heure sur 8 jours dans la fiche « Mer ». Valeurs au large le plus proche : près des côtes, les vagues peuvent être plus faibles dans une baie abritée." : "Affichée seulement pour les lieux en bord de mer."],
         ["Neige", "mod", "Neige au sol et chutes prévues : meilleur modèle local. Limite pluie-neige estimée 300 m sous l'altitude de l'isotherme 0 °C (règle usuelle ; elle varie selon l'intensité des précipitations). Affichée en cas de neige, ou pour les lieux à plus de 600 m."],
         ["Comparaison des modèles", "mod", "Page « Modèles » : température, pluie et vent prévus par chacun des modèles combinés par le site, sur la même grille horaire, avec leur écart."],
         ["Radar de pluie", "mes", "RainViewer : mosaïque des radars nationaux, une image toutes les 10 min sur les 2 dernières heures. Les 2 heures suivantes prolongent ces pluies selon leur déplacement mesuré. Au-delà, la carte des pluies s'arrête : les prévisions ne sont pas assez précises pour dire où il pleuvra. Sur la carte, les zones assombries ne sont couvertes par aucun radar."],
-        ["Cartes de prévision", "mod", "Température, vent, qualité de l'air, nuages, risque d'orage et neige : grille de points Open-Meteo interpolée, plus fine quand on zoome. Les averses très locales peuvent être lissées. Le risque d'orage combine l'énergie convective (CAPE), la pluie et le code « orage » du modèle : ce n'est pas une détection de foudre."],
+        ["Cartes de prévision", "mod", "Température, vent, qualité de l'air, nuages, risque d'orage et neige : grille de points Open-Meteo interpolée, plus fine quand on zoome. Les averses très locales peuvent être lissées. Le risque d'orage combine l'énergie convective (CAPE), la pluie et le code « orage » du modèle : ce n'est pas une détection de foudre. Mer (vagues et température de l'eau) : modèle marin Open-Meteo sur une grille plus fine, rien n'est calculé sur terre ; la couleur s'estompe vers la côte, et les petites îles peuvent être recouvertes."],
         ["Soleil, point de rosée et Lune", "cal", "Heures du soleil fournies par le modèle (calcul astronomique), point de rosée par la formule de Magnus (± 0,4 °C), phases de la Lune par l'algorithme de Jean Meeus (à quelques minutes près)."],
       ];
       return `<div class="sources-list">${rows.map(([label, tag, text]) =>
@@ -4692,15 +4696,17 @@
         clouds: { label: "Nuages", icon: ICON.cloud },
         storm: { label: "Orages", icon: ICON.bolt },
         snow: { label: "Neige", icon: ICON.snow },
+        sea: { label: "Mer", icon: ICON.wave },
       };
       // Grille de points Open-Meteo propre à chaque couche (une requête par grille)
-      const GRID_OF = { temp: "wx", wind: "wx", aq: "aq", clouds: "clouds", storm: "storm", snow: "snow" };
+      const GRID_OF = { temp: "wx", wind: "wx", aq: "aq", clouds: "clouds", storm: "storm", snow: "snow", sea: "sea" };
       const GRID_VARS = {
         wx: ["temperature_2m", "wind_speed_10m", "wind_direction_10m"],
         aq: ["european_aqi"],
         clouds: ["cloud_cover"],
         storm: ["cape", "precipitation", "weather_code"],
         snow: ["snowfall", "snow_depth"],
+        sea: ["wave_height", "wave_direction", "sea_surface_temperature"],
       };
       const SCALES = {
         temp: { title: "Température (°C)", alpha: 0.55, stops: [[-20, [150, 80, 220]], [-10, [90, 90, 240]], [0, [70, 160, 250]], [8, [60, 210, 200]], [15, [120, 220, 90]], [22, [245, 215, 70]], [30, [245, 140, 50]], [40, [215, 45, 60]]], ticks: [-20, 0, 20, 40] },
@@ -4710,6 +4716,9 @@
         clouds: { title: "Nuages (couverture, %)", stops: [[0, [70, 80, 100]], [100, [240, 244, 250]]], ticks: [0, 25, 50, 75, 100], note: "Toutes altitudes confondues : en blanc, ciel couvert ; transparent, ciel dégagé." },
         storm: { title: "Risque d'orage", stepped: true, stops: [[1, [255, 215, 0]], [2, [255, 140, 0]], [3, [230, 40, 60]]], ticks: ["Possible", "Probable", "Fort"], note: "Indice du modèle (énergie disponible pour les orages et pluie prévue), pas une détection de foudre." },
         snow: { title: "Neige", note: "Modèle : chutes de neige prévues, sinon épaisseur de neige au sol." },
+        sea: { title: "Mer", note: "Modèle marin, au large : rien n'est calculé sur terre ni dans les ports. Flèches : sens des vagues." },
+        sea_waves: { title: "Vagues (hauteur, m)", alpha: 0.6, stops: [[0, [110, 215, 250]], [1, [70, 165, 245]], [2, [80, 115, 235]], [3, [150, 90, 230]], [4.5, [220, 70, 170]], [6, [240, 60, 90]]], ticks: ["0", "2", "4", "6+"] },
+        sea_sst: { title: "Température de l'eau (°C)", alpha: 0.6, stops: [[0, [120, 90, 220]], [6, [70, 130, 240]], [12, [60, 200, 210]], [18, [120, 220, 110]], [24, [245, 200, 70]], [30, [240, 100, 60]]], ticks: [0, 10, 20, 30] },
       };
       // Neige : paliers « au sol » (cm) et « en train de tomber » (cm/h)
       const SNOW_DEPTH = [[1, [225, 236, 250], 0.32], [5, [205, 222, 245], 0.42], [20, [180, 205, 240], 0.52], [50, [150, 185, 235], 0.62]];
@@ -4727,6 +4736,7 @@
       let radar = { host: "", frames: [], fetched: 0 };
       let radarLayer = null;
       let grids = {};
+      let seaVar = "waves"; // couche Mer : « waves » (vagues) ou « sst » (température de l'eau)
       let frames = [], frameIdx = 0, nowIdx = 0, playTimer = null;
       let origin = null, lastPos = "", refreshToken = 0, fetchTimer = 0, pending = 0;
       let field = null, particles = [], windRaf = 0, coverage = null;
@@ -4790,6 +4800,18 @@
           return `<div class="lg-bar" style="background:linear-gradient(90deg,${bands})"></div>
             <div class="lg-ticks" style="display:grid;grid-template-columns:repeat(${n},1fr)">${ticks.map((t) => `<span>${t}</span>`).join("")}</div>`;
         };
+        if (layer === "sea") {
+          const sc = SCALES[seaVar === "sst" ? "sea_sst" : "sea_waves"];
+          const min = sc.stops[0][0], max = sc.stops[sc.stops.length - 1][0];
+          const grad = sc.stops.map(([v, c]) => `rgb(${c.join(",")}) ${(((v - min) / (max - min)) * 100).toFixed(0)}%`).join(",");
+          $("map-legend").innerHTML = `<div class="seg lg-seg" role="group" aria-label="Donnée affichée en mer">
+              <button type="button" data-seavar="waves" class="${seaVar === "waves" ? "on" : ""}">Vagues</button><button type="button" data-seavar="sst" class="${seaVar === "sst" ? "on" : ""}">Eau</button></div>
+            <div class="lg-title">${sc.title}</div>
+            <div class="lg-bar" style="background:linear-gradient(90deg,${grad})"></div>
+            <div class="lg-ticks">${sc.ticks.map((t) => `<span>${t}</span>`).join("")}</div>${note}
+            <div class="lg-src" id="lg-src"></div>`;
+          return;
+        }
         if (layer === "snow") {
           $("map-legend").innerHTML = `<div class="lg-title">Neige qui tombe (cm/h)</div>${stepped(SNOW_FALL, ["0,1", "0,5", "1", "2+"])}
             <div class="lg-title" style="margin-top:8px">Neige au sol (cm)</div>${stepped(SNOW_DEPTH, ["1", "5", "20", "50+"])}${note}
@@ -5429,8 +5451,10 @@
         if (north - south < 0.05 || east - west < 0.05) return null;
         const size = map.getSize();
         // Environ un point tous les 60 px d'écran, dans la limite de ~200 points par requête
-        const rows = Math.round(clamp(size.y / 60, 10, 15));
-        const cols = Math.round(clamp(size.x / 60, 8, 15));
+        // La mer a besoin d'une grille plus fine : sinon le littoral, le plus intéressant, se perd entre deux points
+        const step = kind === "sea" ? 42 : 60, maxN = kind === "sea" ? 20 : 15;
+        const rows = Math.round(clamp(size.y / step, 10, maxN));
+        const cols = Math.round(clamp(size.x / step, 8, maxN));
         const lats = [], lons = [];
         for (let r = 0; r < rows; r++) {
           for (let c = 0; c < cols; c++) {
@@ -5439,8 +5463,9 @@
           }
         }
         const vars = GRID_VARS[kind];
-        const url = `${kind === "aq" ? airApi : forecastApi}?latitude=${lats.join(",")}&longitude=${lons.join(",")}` +
-          `&hourly=${vars.join(",")}&forecast_hours=73&timeformat=unixtime${kind === "aq" ? "" : "&wind_speed_unit=kmh"}`;
+        const api = kind === "aq" ? airApi : kind === "sea" ? marineApi : forecastApi;
+        const url = `${api}?latitude=${lats.join(",")}&longitude=${lons.join(",")}` +
+          `&hourly=${vars.join(",")}&forecast_hours=73&timeformat=unixtime${api === forecastApi ? "&wind_speed_unit=kmh" : ""}`;
         const res = await fetchData(url);
         if (res && res.error) { notify(`Prévisions de la carte indisponibles : ${res.reason || "erreur du service"}. Réessayez dans une minute.`); return null; }
         if (!Array.isArray(res) || !res[0]?.hourly?.time) { if (res === null) notify("Prévisions de la carte indisponibles : service injoignable."); return null; }
@@ -5484,6 +5509,94 @@
         const a = arr[r0 * g.cols + c0], b = arr[r0 * g.cols + c1];
         const c = arr[r1 * g.cols + c0], d = arr[r1 * g.cols + c1];
         return lerp(lerp(a, b, kc), lerp(c, d, kc), kr);
+      }
+
+      // Mer : interpolation qui ignore les points à terre (sans valeur), mais seulement si le point
+      // de grille le plus proche est en mer ; le trait de côte reste ainsi à sa place, à une demi-maille près
+      function sampleSea(g, arr, lat, lon) {
+        if (!g || !arr) return NaN;
+        const fr = ((lat - g.south) / (g.north - g.south)) * (g.rows - 1);
+        const fc = ((lon - g.west) / (g.east - g.west)) * (g.cols - 1);
+        if (!(fr >= 0 && fr <= g.rows - 1 && fc >= 0 && fc <= g.cols - 1)) return NaN;
+        const r0 = Math.floor(fr), c0 = Math.floor(fc), r1 = Math.min(r0 + 1, g.rows - 1), c1 = Math.min(c0 + 1, g.cols - 1);
+        const kr = fr - r0, kc = fc - c0;
+        const pts = [[r0, c0, (1 - kr) * (1 - kc)], [r0, c1, (1 - kr) * kc], [r1, c0, kr * (1 - kc)], [r1, c1, kr * kc]];
+        let near = pts[0];
+        for (const q of pts) if (q[2] > near[2]) near = q;
+        if (!Number.isFinite(arr[near[0] * g.cols + near[1]])) return NaN;
+        let sum = 0, w = 0;
+        for (const [r, c, k] of pts) { const v = arr[r * g.cols + c]; if (Number.isFinite(v)) { sum += v * k; w += k; } }
+        return w ? sum / w : NaN;
+      }
+      // Pour le dessin : valeur moyenne des points en mer et part de « mer » autour du pixel (0 à 1),
+      // qui sert d'opacité : la couleur s'estompe en douceur vers la côte au lieu de faire des marches
+      function seaField(g, arr, lat, lon) {
+        const fr = ((lat - g.south) / (g.north - g.south)) * (g.rows - 1);
+        const fc = ((lon - g.west) / (g.east - g.west)) * (g.cols - 1);
+        if (!(fr >= 0 && fr <= g.rows - 1 && fc >= 0 && fc <= g.cols - 1)) return null;
+        const r0 = Math.floor(fr), c0 = Math.floor(fc), r1 = Math.min(r0 + 1, g.rows - 1), c1 = Math.min(c0 + 1, g.cols - 1);
+        const kr = fr - r0, kc = fc - c0;
+        let sum = 0, w = 0;
+        for (const [r, c, k] of [[r0, c0, (1 - kr) * (1 - kc)], [r0, c1, (1 - kr) * kc], [r1, c0, kr * (1 - kc)], [r1, c1, kr * kc]]) {
+          const v = arr[r * g.cols + c];
+          if (Number.isFinite(v)) { sum += v * k; w += k; }
+        }
+        return w > 0 ? [sum / w, w] : null;
+      }
+
+      // Valeur du point de grille le plus proche (pour une direction : pas de moyenne entre 350° et 10°)
+      function nearestVal(g, arr, lat, lon) {
+        const r = Math.round(((lat - g.south) / (g.north - g.south)) * (g.rows - 1));
+        const c = Math.round(((lon - g.west) / (g.east - g.west)) * (g.cols - 1));
+        return r >= 0 && r < g.rows && c >= 0 && c < g.cols ? arr[r * g.cols + c] : NaN;
+      }
+
+      // Flèches des vagues ou températures de l'eau aux points de la grille, espacées pour rester lisibles
+      function drawSeaMarks(g, ti) {
+        const ctx = heat.getContext("2d");
+        const placed = [];
+        const gap = seaVar === "sst" ? 84 : 44;
+        ctx.save();
+        for (let r = 0; r < g.rows; r++) {
+          for (let c = 0; c < g.cols; c++) {
+            const i = r * g.cols + c;
+            const lat = g.south + (r * (g.north - g.south)) / (g.rows - 1), lon = g.west + (c * (g.east - g.west)) / (g.cols - 1);
+            const pt = map.latLngToContainerPoint([lat, lon]);
+            const x = pt.x - origin.x, y = pt.y - origin.y;
+            if (x < 0 || y < 0 || x > heat.width || y > heat.height) continue;
+            if (placed.some(([px, py]) => Math.hypot(px - x, py - y) < gap)) continue;
+            if (seaVar === "sst") {
+              const v = g.vals.sea_surface_temperature[ti][i];
+              if (!Number.isFinite(v)) continue;
+              ctx.font = "700 11px -apple-system, system-ui, sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.lineWidth = 3;
+              ctx.strokeStyle = "rgba(10, 20, 40, 0.75)";
+              ctx.strokeText(`${Math.round(v)}°`, x, y);
+              ctx.fillStyle = "#fff";
+              ctx.fillText(`${Math.round(v)}°`, x, y);
+            } else {
+              const h = g.vals.wave_height[ti][i], d = g.vals.wave_direction[ti][i];
+              if (!Number.isFinite(h) || !Number.isFinite(d)) continue;
+              const a = (d + 180) * DEG, L = 7 + clamp(h / 4) * 9;
+              const dx = Math.sin(a) * L, dy = -Math.cos(a) * L;
+              ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+              ctx.lineWidth = 1.6;
+              ctx.lineCap = "round";
+              ctx.beginPath();
+              ctx.moveTo(x - dx, y - dy);
+              ctx.lineTo(x + dx, y + dy);
+              ctx.moveTo(x + dx, y + dy);
+              ctx.lineTo(x + dx - Math.sin(a - 0.5) * 5, y + dy + Math.cos(a - 0.5) * 5);
+              ctx.moveTo(x + dx, y + dy);
+              ctx.lineTo(x + dx - Math.sin(a + 0.5) * 5, y + dy + Math.cos(a + 0.5) * 5);
+              ctx.stroke();
+            }
+            placed.push([x, y]);
+          }
+        }
+        ctx.restore();
       }
 
       const currentGrid = () => grids[GRID_OF[layer]];
@@ -5617,6 +5730,10 @@
         if (frameIdx === nowIdx && layer === "aq" && place.aqi != null) { marker.setIcon(pinIcon(`${Math.round(place.aqi)} · ${aqLevel(place.aqi)}`)); return; }
         if (frameIdx === nowIdx && layer === "wind" && place.wind != null) { marker.setIcon(pinIcon(`${place.wind} km/h`)); return; }
         if (frameIdx === nowIdx && layer === "clouds" && place.clouds != null) { marker.setIcon(pinIcon(`${Math.round(place.clouds)} %`)); return; }
+        if (frameIdx === nowIdx && layer === "sea" && place.sea) {
+          const v = seaVar === "sst" ? place.sea.sst : place.sea.h;
+          if (Number.isFinite(v)) { marker.setIcon(pinIcon(seaVar === "sst" ? `Eau ${num(v, 1)}°` : `Vagues ${num(v, 1)} m`)); return; }
+        }
         if (frameIdx === nowIdx && layer === "snow" && place.snow != null) { marker.setIcon(pinIcon(place.snow >= 1 ? `${Math.round(place.snow)} cm au sol` : "Pas de neige")); return; }
         if (f && f.type === "model" && g) {
           const at = (name) => sample(g, g.vals[name][f.ti], place.lat, place.lon);
@@ -5625,7 +5742,8 @@
           if (layer === "aq") { const v = at("european_aqi"); if (Number.isFinite(v)) text = `${Math.round(v)} · ${aqLevel(v)}`; }
           const ex = extraValue(g, f.ti, place.lat, place.lon);
           if (ex) text = ex.short;
-        } else if (["clouds", "storm", "snow"].includes(layer)) text = "";
+          else if (["clouds", "storm", "snow", "sea"].includes(layer)) text = "";
+        } else if (["clouds", "storm", "snow", "sea"].includes(layer)) text = "";
         marker.setIcon(pinIcon(text));
       }
 
@@ -5823,6 +5941,19 @@
             const st = fall || stepOf(SNOW_DEPTH, sample(g, g.vals.snow_depth[ti], la, lo));
             return st ? [st[1][0], st[1][1], st[1][2], st[2]] : null;
           }, 4);
+          if (layer === "sea") {
+            const key = seaVar === "sst" ? "sea_surface_temperature" : "wave_height";
+            const scale = seaVar === "sst" ? "sea_sst" : "sea_waves";
+            renderHeat((la, lo) => {
+              const fv = seaField(g, g.vals[key][ti], la, lo);
+              if (!fv) return null;
+              const k = clamp((fv[1] - 0.3) / 0.55); // fondu vers la terre
+              if (k <= 0) return null;
+              const c = scaleColor(scale, fv[0]);
+              return [c[0], c[1], c[2], c[3] * (k * k * (3 - 2 * k))];
+            }, 3);
+            drawSeaMarks(g, ti);
+          }
         }
         if (layer === "wind") buildField(moved || !particles.length);
       }
@@ -5945,6 +6076,15 @@
           if (!Number.isFinite(v)) return null;
           const lvl = v < 0.5 ? 0 : v < 1.5 ? 1 : v < 2.5 ? 2 : 3;
           return { short: STORM_WORDS[lvl], html: `<b>${STORM_WORDS[lvl]}</b>${Number.isFinite(cape) ? `<br>Énergie convective : ${num(Math.round(cape / 10) * 10)}${NNBSP}J/kg` : ""}` };
+        }
+        if (layer === "sea") {
+          const h = sampleSea(g, g.vals.wave_height[ti], lat, lon), sst = sampleSea(g, g.vals.sea_surface_temperature[ti], lat, lon);
+          const dir = nearestVal(g, g.vals.wave_direction[ti], lat, lon);
+          if (!Number.isFinite(h) && !Number.isFinite(sst)) return { short: "", html: "Pas de données de mer ici" };
+          const lines = [];
+          if (Number.isFinite(h)) lines.push(`Vagues : <b>${num(h, 1)}${NNBSP}m</b> (${SEA_STATES.find(([lim]) => h < lim)[1].toLowerCase()})${Number.isFinite(dir) ? `, venant ${fromWord(dir)}` : ""}`);
+          if (Number.isFinite(sst)) lines.push(`Eau : <b>${num(sst, 1)}${NNBSP}°C</b>`);
+          return { short: seaVar === "sst" ? (Number.isFinite(sst) ? `Eau ${num(sst, 1)}°` : "") : Number.isFinite(h) ? `Vagues ${num(h, 1)} m` : "", html: lines.join("<br>") };
         }
         if (layer === "snow") {
           const fall = at("snowfall"), depth = at("snow_depth");
@@ -6119,6 +6259,16 @@
       $("map-close").addEventListener("click", close);
       $("map-play").addEventListener("click", () => (playTimer ? stopPlay() : startPlay()));
       $("map-range").addEventListener("input", (e) => { stopPlay(); showFrame(Number(e.target.value)); });
+      // Couche Mer : bascule vagues / température de l'eau depuis la légende
+      $("map-legend").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-seavar]");
+        if (!b || b.dataset.seavar === seaVar) return;
+        seaVar = b.dataset.seavar;
+        renderLegend();
+        draw();
+        updateLabel();
+        updateMarker();
+      });
       $("map-layers").addEventListener("click", (e) => {
         const b = e.target.closest("button[data-layer]");
         if (b && b.dataset.layer !== layer) setLayer(b.dataset.layer);
@@ -6629,6 +6779,8 @@
       clouds: { label: "Nuages", icon: "cloud", acc: "#dfe7f2" },
       sun: { label: "Soleil", icon: "sunrise", acc: "#ffc93c" },
       moon: { label: "Lune", icon: "moon", acc: "#e6ddff" },
+      sea: { label: "Mer", icon: "wave", acc: "#4fc3f7" },
+      snow: { label: "Neige", icon: "snow", acc: "#dfe4ff" },
     };
     const TEMP_GRAD = TEMP_STOPS.map(([t, c]) => [t, `rgb(${c.join(",")})`]);
     const UV_GRAD = [[0, "#3ec46d"], [3, "#f5d33f"], [6, "#f59a3c"], [8, "#ef5a4a"], [11, "#a259e0"]];
@@ -6802,10 +6954,10 @@
       const ORDER = Object.keys(METRICS);
       let D = null, metric = "temp", dayIdx = 0, chart = null, lastFocus = null;
 
-      const can = (m) => !!D && (m === "moon" || m === "sun" || !!D.h);
+      const can = (m) => !!D && (m === "moon" || m === "sun" ? true : m === "sea" ? !!D.mh?.time : m === "snow" ? !!D.h && D.snowOn : !!D.h);
       const isOpen = () => !box.hidden;
 
-      function setData({ detail, c, model, tz, place }) {
+      function setData({ detail, c, model, tz, place, marine, elevation, snowOn }) {
         const now = Math.floor(Date.now() / 1000);
         // Minuit local de chaque jour, recalculé jour par jour : un jour de changement d'heure dure 23 ou 25 h
         const noon0 = Math.round(now - dayFraction(now, tz) * 86400) + 43200;
@@ -6826,6 +6978,7 @@
         const visNow = realVisibility(c.visibility, hourNow?.visibility);
         D = {
           h, days, tz, now, lat: place.lat, lon: place.lon, south: place.lat < 0,
+          mh: marine?.hourly?.time ? marine.hourly : null, elev: Number.isFinite(elevation) ? elevation : null, snowOn: !!snowOn,
           cur: {
             temp: c.main.temp, feels: c.main.feels_like, humidity: c.main.humidity, dew: dewPoint(c.main.temp, c.main.humidity),
             wind: msToKmh(c.wind.speed), gust: c.wind.gust != null ? msToKmh(c.wind.gust) : gustAt, dir: c.wind.deg,
@@ -6859,6 +7012,76 @@
 
       /* ---------- Contenu de chaque fiche ---------- */
       const BUILD = {
+        sea(day, k) {
+          const mh = D.mh;
+          const rws = mh.time.map((t, i) => ({ t, i })).filter((r) => r.t >= day.start && r.t < day.end);
+          const mv = (key, i) => { const v = mh[key]?.[i]; return v == null ? NaN : Number(v); };
+          const ser = (key) => rws.filter((r) => Number.isFinite(mv(key, r.i))).map((r) => [r.t, mv(key, r.i)]);
+          const ph = ser("wave_height"), e = ext(ph);
+          if (!e) return empty;
+          const ps = ser("swell_wave_height"), es = ext(ps), pt = ser("sea_surface_temperature"), et = ext(pt), ep = ext(ser("wave_period"));
+          const cur = k === 0 && Number.isFinite(at(ph, D.now)) ? at(ph, D.now) : e.max;
+          const water = k === 0 && Number.isFinite(at(pt, D.now)) ? at(pt, D.now) : et?.avg;
+          const state = (h) => SEA_STATES.find(([lim]) => h < lim)[1];
+          const idx = SEA_STATES.findIndex(([lim]) => cur < lim);
+          // Provenance dominante (moyenne pondérée par la hauteur des vagues)
+          let vx = 0, vy = 0;
+          rws.forEach((r) => { const d = mv("wave_direction", r.i), h = mv("wave_height", r.i); if (Number.isFinite(d) && Number.isFinite(h)) { vx += Math.sin(d * DEG) * h; vy += Math.cos(d * DEG) * h; } });
+          const from = vx || vy ? fromWord((Math.atan2(vx, vy) / DEG + 360) % 360) : null;
+          const row = (label, value, small = "") => `<div class="dt-row"><span>${label}</span><b>${value}</b>${small ? `<small>${small}</small>` : ""}</div>`;
+          const m1 = (v) => `${num(v, 1)}${NNBSP}m`;
+          const COLORS = ["#7ee0a0", "#a6e07e", "#d7e07e", "#ffd36b", "#ffab85", "#ff7a7a", "#d070d0"];
+          const ranges = ["moins de 0,1 m", "0,1 à 0,5 m", "0,5 à 1,25 m", "1,25 à 2,5 m", "2,5 à 4 m", "4 à 6 m", "6 m et plus"];
+          return {
+            big: num(cur, 1), unit: "m",
+            sub: `${state(cur)}${Number.isFinite(water) ? ` · eau à ${num(water, 1)}${NNBSP}°C` : ""}${k === 0 ? "" : " · au plus fort"}`,
+            legend: legend([["Vagues", "", METRICS.sea.acc], ["Houle", "dash"]]),
+            chart: {
+              y: { ...niceScale(0, Math.max(1, e.max * 1.15, es ? es.max * 1.15 : 0)), fmt: (v) => m1(v) },
+              series: [{ pts: ps, stroke: "rgba(255,255,255,.6)", dash: "4 5", width: 2 }, { pts: ph, stroke: METRICS.sea.acc, width: 3, area: METRICS.sea.acc }],
+              top: rws.filter((r, j) => j % 2 === 1 && Number.isFinite(mv("wave_direction", r.i))).map((r) => ({ dt: r.t, html: windArrow(mv("wave_direction", r.i)) })),
+              main: ph,
+              rows: rws,
+              tip: (r) => `${hr(r.t)} · vagues ${m1(mv("wave_height", r.i))}${Number.isFinite(mv("wave_period", r.i)) ? `, ${Math.round(mv("wave_period", r.i))}${NNBSP}s` : ""}${Number.isFinite(mv("swell_wave_height", r.i)) ? ` · houle ${m1(mv("swell_wave_height", r.i))}` : ""}`,
+            },
+            html: `<button class="dt-btn" type="button" data-map-layer="sea">Voir la carte de la mer</button><div class="dt-rows">${row("Eau", et ? `${num(et.avg, 1)}${NNBSP}°C` : "—", et && et.max - et.min >= 0.3 ? `de ${num(et.min, 1)} à ${num(et.max, 1)}${NNBSP}°C` : "à la surface")}${row("Vagues", `${num(e.min, 1)} à ${m1(e.max)}`, `les plus hautes vers ${hr(e.maxAt)}`)}${row("Houle", es ? `jusqu'à ${m1(es.max)}` : "—", "vagues venues de loin")}${row("Période", ep ? `${Math.round(ep.avg)}${NNBSP}s` : "—", "entre deux vagues")}${row("Provenance", from ? cap(from.replace(/^(du|de l')\s?/, "")) : "—", "d'où arrivent les vagues")}${row("État de la mer", state(e.max), "au plus fort")}</div>`,
+            summary: `${dayWord(k)}, vagues de ${num(e.min, 1)} à ${m1(e.max)} (${state(e.max).toLowerCase()} au plus fort, vers ${hr(e.maxAt)})${from ? `, venant ${from}` : ""}.${es && es.max >= 0.3 ? ` Houle jusqu'à ${m1(es.max)}.` : ""}${ep ? ` Une vague toutes les ${Math.round(ep.avg)}${NNBSP}s en moyenne.` : ""}${et ? ` Eau à ${num(et.avg, 1)}${NNBSP}°C.` : ""}`,
+            aboutTitle: "À propos de la mer",
+            about: "La hauteur affichée est la hauteur « significative » des vagues : la moyenne du tiers des plus hautes ; quelques vagues isolées peuvent être presque deux fois plus hautes. La houle vient de tempêtes lointaines ; la période est le temps entre deux vagues : plus elle est longue, plus les vagues sont puissantes. Ce sont les valeurs du modèle au large le plus proche : une baie abritée est souvent plus calme. Les flèches montrent vers où vont les vagues. État de la mer (échelle de Douglas) :",
+            aboutExtra: scaleList(SEA_STATES.slice(0, 7).map(([, name], i) => [COLORS[i], i === 6 ? "Grosse ou plus" : name, ranges[i]]), Math.min(6, idx)),
+          };
+        },
+
+        snow(day, k, rows) {
+          const pf = series(rows, "snowfall"), pd = series(rows, "snow_depth", (v) => v * 100), pl = series(rows, "freezing_level_height");
+          if (!pf.length && !pd.length) return empty;
+          const total = pf.reduce((a, [, v]) => a + v, 0);
+          const ed = ext(pd), el = ext(pl), mx = ext(pf);
+          const depthNow = k === 0 && pd.length ? at(pd, D.now) : ed ? ed.last : 0;
+          const lim = (v) => Math.max(0, Math.round((v - 300) / 100) * 100);
+          const snowy = pf.filter(([, v]) => v >= 0.1);
+          const row = (label, value, small = "") => `<div class="dt-row"><span>${label}</span><b>${value}</b>${small ? `<small>${small}</small>` : ""}</div>`;
+          const cm = (v) => `${num(v, v < 10 ? 1 : 0)}${NNBSP}cm`;
+          const limTxt = el ? (lim(el.min) === lim(el.max) ? `${num(lim(el.min))}${NNBSP}m` : `${num(lim(el.min))} à ${num(lim(el.max))}${NNBSP}m`) : "—";
+          return {
+            big: k === 0 ? String(Math.round(depthNow || 0)) : num(total, total < 10 ? 1 : 0), unit: k === 0 ? "cm au sol" : "cm",
+            sub: k === 0 ? (total >= 0.1 ? `${cm(total)} de neige prévus aujourd'hui` : "Pas de chute de neige prévue aujourd'hui") : "Neige fraîche prévue sur la journée",
+            legend: legend([["Neige par heure (cm)", "bar", METRICS.snow.acc]]),
+            chart: {
+              y: { ...niceScale(0, Math.max(1, (mx ? mx.max : 0) * 1.15)), fmt: (v) => num(v, 1) },
+              bars: { pts: pf, color: METRICS.snow.acc },
+              main: null,
+              tip: (r) => `${hr(r.t - 3600)}–${hr(r.t)} · ${num(val("snowfall", r.i) || 0, 1)} cm · au sol ${Math.round((val("snow_depth", r.i) || 0) * 100)} cm${Number.isFinite(val("freezing_level_height", r.i)) ? ` · limite ${num(lim(val("freezing_level_height", r.i)))} m` : ""}`,
+            },
+            html: `<button class="dt-btn" type="button" data-map-layer="snow">Voir la carte de la neige</button><div class="dt-rows">${row("Neige fraîche", cm(total), "sur la journée")}${row("Neige au sol", ed ? (Math.round(ed.first) === Math.round(ed.last) ? cm(ed.last) : `${Math.round(ed.first)} → ${cm(ed.last)}`) : "—", "du matin au soir")}${row("Limite pluie-neige", limTxt, "au fil de la journée")}${row("Altitude du lieu", D.elev != null ? `${num(Math.round(D.elev))}${NNBSP}m` : "—")}</div>`,
+            summary: total < 0.1
+              ? `${dayWord(k)}, pas de chute de neige prévue.${ed && ed.max >= 1 ? ` Neige au sol : ${cm(ed.last)} en fin de journée.` : ""}${el ? ` Limite pluie-neige : ${limTxt}.` : ""}`
+              : `${dayWord(k)}, ${cm(total)} de neige attendus, surtout entre ${hr(snowy[0][0] - 3600)} et ${hr(snowy[snowy.length - 1][0])}.${ed ? ` Neige au sol : ${cm(ed.last)} en fin de journée.` : ""}${el ? ` Limite pluie-neige : ${limTxt}.` : ""}`,
+            aboutTitle: "À propos de la neige",
+            about: "Les chutes sont données en centimètres de neige fraîche (environ 1 cm pour 1 mm d'eau, davantage pour une neige légère et froide). La limite pluie-neige est estimée environ 300 m sous l'altitude où l'air passe sous 0 °C ; elle descend quand il neige fort. La neige au sol vient du modèle, qui ne distingue pas un versant de l'autre.",
+          };
+        },
+
         temp(day, k, rows) {
           const p = series(rows, "temperature_2m"), e = ext(p);
           if (!e) return empty;
@@ -7245,7 +7468,8 @@
         renderBody();
       });
       body.addEventListener("click", (e) => {
-        if (e.target.closest("[data-radar]")) { close(); WxMap.open("precip"); }
+        const b = e.target.closest("[data-radar], [data-map-layer]");
+        if (b) { close(); WxMap.open(b.dataset.mapLayer || "precip"); }
       });
       $("dt-close").addEventListener("click", close);
       box.addEventListener("click", (e) => { if (e.target === box) close(); });
